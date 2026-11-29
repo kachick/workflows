@@ -16,8 +16,10 @@ flowchart TD
   CheckCommits{"Commits ahead of default branch?"}
   NoOp["Exit 0 (nothing to push)"]
   PayloadCheck["Build PR body (flake.lock diff + provenance) and leakcheck (title, body, log, diff)"]
+  ResolveBranch{"Matching open PR exists?"}
+  ReuseBranch["Reuse open PR branch name"]
+  NewBranch["Append random 6-hex suffix"]
   Push["gh auth setup-git and git push --force"]
-  PROpen{"PR already OPEN?"}
   CreatePR["gh pr create"]
   EditPR["gh pr edit --body"]
 
@@ -25,9 +27,9 @@ flowchart TD
   PostCmd -->|"yes"| RunPost --> CommitPost --> CheckCommits
   PostCmd -->|"no"| CheckCommits
   CheckCommits -->|"no"| NoOp
-  CheckCommits -->|"yes"| PayloadCheck --> Push --> PROpen
-  PROpen -->|"no"| CreatePR
-  PROpen -->|"yes"| EditPR
+  CheckCommits -->|"yes"| PayloadCheck --> ResolveBranch
+  ResolveBranch -->|"yes"| ReuseBranch --> Push --> EditPR
+  ResolveBranch -->|"no"| NewBranch --> Push --> CreatePR
 ```
 
 ## Usage

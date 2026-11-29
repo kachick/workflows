@@ -209,39 +209,91 @@ func TestExecuteWorkflows(t *testing.T) {
 		}
 	})
 
-	t.Run("creates PR when none is open and edits PR when already open", func(t *testing.T) {
+	t.Run("creates suffixed PR when none is open and reuses matching open PR branch", func(t *testing.T) {
+		const listCmd = "gh pr list --author @me --state open --limit 100 --json headRefName"
+		fixedSuffix := func() (string, error) { return "a1b2c3", nil }
+
 		for _, tc := range []struct {
-			name     string
-			prState  string
-			wantCall string
+			name       string
+			openPRJSON string
+			wantPush   string
+			wantPRCall string
 		}{
-			{"create new PR", "", "gh pr create"},
-			{"edit open PR", "OPEN", "gh pr edit"},
+			{
+				name:       "create new suffixed PR when no open PR exists",
+				openPRJSON: `[]`,
+				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock-a1b2c3 --force",
+				wantPRCall: "gh pr create --base main --head bot-update-flake-lock-a1b2c3",
+			},
+			{
+				name:       "ignore unrelated branch sharing prefix and create new suffixed PR",
+				openPRJSON: `[{"headRefName":"bot-update-flake-lock-extra"}]`,
+				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock-a1b2c3 --force",
+				wantPRCall: "gh pr create --base main --head bot-update-flake-lock-a1b2c3",
+			},
+			{
+				name:       "reuse legacy fixed branch name when open",
+				openPRJSON: `[{"headRefName":"bot-update-flake-lock"}]`,
+				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock --force",
+				wantPRCall: "gh pr edit bot-update-flake-lock --body",
+			},
+			{
+				name:       "reuse existing suffixed open PR branch",
+				openPRJSON: `[{"headRefName":"bot-update-flake-lock-dead01"}]`,
+				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock-dead01 --force",
+				wantPRCall: "gh pr edit bot-update-flake-lock-dead01 --body",
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				runner := &fakeBumpRunner{
 					outputs: map[string]string{
-						"git rev-parse --abbrev-ref HEAD":                           "main",
-						"git rev-list --count origin/main..":                        "1",
-						"git diff origin/main..":                                    "diff",
-						"git log --format=%B origin/main..":                         "msg",
-						"gh pr view bot-update-flake-lock --json state --jq .state": tc.prState,
+						"git rev-parse --abbrev-ref HEAD":    "main",
+						"git rev-list --count origin/main..": "1",
+						"git diff origin/main..":             "diff",
+						"git log --format=%B origin/main..":  "msg",
+						listCmd:                              tc.openPRJSON,
 					},
 				}
 				cfg := &Config{BranchName: "bot-update-flake-lock", PRTitle: "Bump"}
-				if err := execute(context.Background(), cfg, runner, fakeLeakChecker{}); err != nil {
+				if err := executeWithSuffix(context.Background(), cfg, runner, fakeLeakChecker{}, fixedSuffix); err != nil {
 					t.Fatalf("unexpected error: %v", err)
 				}
-				found := false
+				var foundPush, foundPR bool
 				for _, c := range runner.calls {
-					if strings.HasPrefix(c, tc.wantCall) {
-						found = true
+					if c == tc.wantPush {
+						foundPush = true
+					}
+					if strings.HasPrefix(c, tc.wantPRCall) {
+						foundPR = true
 					}
 				}
-				if !found {
-					t.Errorf("expected call starting with %q, got calls: %v", tc.wantCall, runner.calls)
+				if !foundPush {
+					t.Errorf("expected push call %q, got calls: %v", tc.wantPush, runner.calls)
+				}
+				if !foundPR {
+					t.Errorf("expected PR call starting with %q, got calls: %v", tc.wantPRCall, runner.calls)
 				}
 			})
+		}
+	})
+
+	t.Run("fails closed before push when listing open PRs fails", func(t *testing.T) {
+		runner := &fakeBumpRunner{
+			outputs: map[string]string{
+				"git rev-parse --abbrev-ref HEAD":    "main",
+				"git rev-list --count origin/main..": "1",
+				"git diff origin/main..":             "diff",
+				"git log --format=%B origin/main..":  "msg",
+			},
+		}
+		cfg := &Config{BranchName: "bot-update-flake-lock", PRTitle: "Bump"}
+		if err := execute(context.Background(), cfg, runner, fakeLeakChecker{}); err == nil {
+			t.Fatal("expected error when gh pr list fails, got nil")
+		}
+		for _, c := range runner.calls {
+			if strings.HasPrefix(c, "git push") || strings.HasPrefix(c, "gh pr create") {
+				t.Errorf("must not push or create PR when open PR lookup fails, saw %q", c)
+			}
 		}
 	})
 }

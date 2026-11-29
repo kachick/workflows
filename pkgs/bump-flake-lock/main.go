@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -254,7 +257,71 @@ func resolveDefaultBranch(ctx context.Context, runner commandRunner, env []strin
 	return "main"
 }
 
+func isLowerHex6(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesManagedBranch(headRefName, baseBranch string) bool {
+	if headRefName == baseBranch {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(headRefName, baseBranch+"-")
+	return ok && isLowerHex6(suffix)
+}
+
+func defaultRandomHex6() (string, error) {
+	var b [3]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+type openPRRef struct {
+	HeadRefName string `json:"headRefName"`
+}
+
+func resolvePRBranch(
+	ctx context.Context,
+	runner commandRunner,
+	env []string,
+	baseBranch string,
+	randomSuffix func() (string, error),
+) (branch string, hasOpenPR bool, err error) {
+	raw, err := runner.Output(ctx, env, "gh", "pr", "list", "--author", "@me", "--state", "open", "--limit", "100", "--json", "headRefName")
+	if err != nil {
+		return "", false, fmt.Errorf("failed to list open PRs: %w", err)
+	}
+	var prs []openPRRef
+	if err := json.Unmarshal([]byte(raw), &prs); err != nil {
+		return "", false, fmt.Errorf("failed to parse open PR list: %w", err)
+	}
+	for _, pr := range prs {
+		if matchesManagedBranch(pr.HeadRefName, baseBranch) {
+			return pr.HeadRefName, true, nil
+		}
+	}
+	suffix, err := randomSuffix()
+	if err != nil {
+		return "", false, fmt.Errorf("failed to generate branch suffix: %w", err)
+	}
+	return fmt.Sprintf("%s-%s", baseBranch, suffix), false, nil
+}
+
 func execute(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker) error {
+	return executeWithSuffix(ctx, cfg, runner, checker, defaultRandomHex6)
+}
+
+func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker, randomSuffix func() (string, error)) error {
 	env := gitEnv(cfg)
 
 	// Capture checked-out branch before switching so repositories with non-"main" default branches
@@ -343,23 +410,27 @@ func execute(ctx context.Context, cfg *Config, runner commandRunner, checker lea
 		return fmt.Errorf("pre-flight leak check failed for pull request payload: %w", err)
 	}
 
+	targetBranch, hasOpenPR, err := resolvePRBranch(ctx, runner, env, cfg.BranchName, randomSuffix)
+	if err != nil {
+		return err
+	}
+
 	fmt.Printf("Found %d commit(s).\n", count)
 	// Configure git credentials only after post-command and leak checks finish,
 	// so untrusted code in post-command cannot read tokens from .git/config.
 	if err := runner.Run(ctx, env, "gh", "auth", "setup-git"); err != nil {
 		return fmt.Errorf("failed to configure git authentication: %w", err)
 	}
-	fmt.Printf("Pushing to %s...\n", cfg.BranchName)
-	if err := runner.Run(ctx, env, "git", "push", "origin", cfg.BranchName, "--force"); err != nil {
-		return fmt.Errorf("failed to push to %s: %w", cfg.BranchName, err)
+	fmt.Printf("Pushing to %s...\n", targetBranch)
+	if err := runner.Run(ctx, env, "git", "push", "origin", "HEAD:refs/heads/"+targetBranch, "--force"); err != nil {
+		return fmt.Errorf("failed to push to %s: %w", targetBranch, err)
 	}
 
-	prState, _ := runner.Output(ctx, env, "gh", "pr", "view", cfg.BranchName, "--json", "state", "--jq", ".state")
-	if strings.TrimSpace(prState) != "OPEN" {
+	if !hasOpenPR {
 		createArgs := []string{
 			"pr", "create",
 			"--base", defaultBranch,
-			"--head", cfg.BranchName,
+			"--head", targetBranch,
 			"--title", cfg.PRTitle,
 			"--body", body,
 		}
@@ -368,7 +439,7 @@ func execute(ctx context.Context, cfg *Config, runner commandRunner, checker lea
 		}
 	} else {
 		editArgs := []string{
-			"pr", "edit", cfg.BranchName,
+			"pr", "edit", targetBranch,
 			"--body", body,
 		}
 		if err := runner.Run(ctx, env, "gh", editArgs...); err != nil {

@@ -28,7 +28,7 @@ on:
         type: string
         default: ''
       branch-name:
-        description: 'Branch name to push the changes to'
+        description: 'Branch name prefix for the pull request (reuses matching open PR branch or appends a random suffix)'
         required: false
         type: string
         default: 'bot-update-flake-lock'
