@@ -1737,7 +1737,7 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 
 	responseText := geminiResp.Candidates[0].Content.Parts[0].Text
 	var report geminiReviewReport
-	if err := json.Unmarshal([]byte(responseText), &report); err != nil {
+	if err := json.Unmarshal([]byte(responseText), &report, json.RejectUnknownMembers(true)); err != nil {
 		return false, "", fmt.Errorf("failed to parse review report json (%q): %w", responseText, err)
 	}
 

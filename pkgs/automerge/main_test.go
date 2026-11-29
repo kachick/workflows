@@ -813,6 +813,40 @@ func TestGeminiReviewerHTTP(t *testing.T) {
 			t.Errorf("network error leaked API key: %v", err)
 		}
 	})
+
+	t.Run("rejects unknown fields in review report", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [
+					{
+						"content": {
+							"parts": [
+								{
+									"text": "{\"risk_level\": \"LOW\", \"summary\": \"safe\", \"findings\": [], \"unexpected\": true}"
+								}
+							]
+						}
+					}
+				]
+			}`))
+		}))
+		defer server.Close()
+
+		reviewer := &GeminiReviewer{
+			APIKey:     "test-api-key",
+			Model:      "gemini-3.8-flash",
+			BaseURL:    server.URL,
+			HTTPClient: server.Client(),
+		}
+
+		pr := PullRequest{Number: 5}
+		_, _, err := reviewer.ReviewPR(context.Background(), pr, "")
+		if err == nil {
+			t.Fatal("expected error for unknown field in review report, got nil")
+		}
+	})
 }
 
 func TestTruncateTextAndPrioritizeDiff(t *testing.T) {
