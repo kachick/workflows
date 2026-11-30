@@ -388,6 +388,12 @@ func run(args []string) error {
 
 	if !hasReport {
 		fmt.Println("No closure differences found across all targets.")
+		// Without this, a report from an earlier push (e.g. a target evaluation error) stays visible after the cause is fixed.
+		if cfg.postComment && canManageComments(cfg) {
+			if owner, repoName, ok := strings.Cut(cfg.repo, "/"); ok && owner != "" && repoName != "" {
+				minimizeOutdatedComments(ctx, owner, repoName, cfg.prNumber)
+			}
+		}
 		return nil
 	}
 
@@ -405,19 +411,7 @@ func run(args []string) error {
 			}
 			owner, repoName := parts[0], parts[1]
 
-			// Minimize older diff comments using minimize-pr-comments CLI
-			minimizeCmd := exec.CommandContext(ctx, "minimize-pr-comments",
-				"--owner="+owner,
-				"--repo="+repoName,
-				fmt.Sprintf("--pr=%d", cfg.prNumber),
-				"--marker="+report.Marker,
-			)
-			minimizeCmd.Env = os.Environ()
-			minimizeCmd.Stdout = os.Stdout
-			minimizeCmd.Stderr = os.Stderr
-			if err := minimizeCmd.Run(); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to minimize old comments: %v\n", err)
-			}
+			minimizeOutdatedComments(ctx, owner, repoName, cfg.prNumber)
 
 			client := gh.NewClient(cfg.token)
 
@@ -454,6 +448,27 @@ func run(args []string) error {
 	}
 
 	return nil
+}
+
+// canManageComments reports whether token, repository, and PR number are all available.
+func canManageComments(cfg cliConfig) bool {
+	return cfg.token != "" && cfg.repo != "" && cfg.prNumber != 0
+}
+
+// minimizeOutdatedComments is best effort: failures only warn so they never hide the diff result.
+func minimizeOutdatedComments(ctx context.Context, owner, repoName string, prNumber int) {
+	minimizeCmd := exec.CommandContext(ctx, "minimize-pr-comments",
+		"--owner="+owner,
+		"--repo="+repoName,
+		fmt.Sprintf("--pr=%d", prNumber),
+		"--marker="+report.Marker,
+	)
+	minimizeCmd.Env = os.Environ()
+	minimizeCmd.Stdout = os.Stdout
+	minimizeCmd.Stderr = os.Stderr
+	if err := minimizeCmd.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: failed to minimize old comments: %v\n", err)
+	}
 }
 
 func writeGHAOutput(key, value string) error {

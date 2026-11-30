@@ -24,7 +24,9 @@ flowchart TD
   Start --> Diff --> OSV
   OSV -->|"yes"| Query --> Report
   OSV -->|"no"| Report
-  Report --> Leak --> Outputs --> Post --> ErrCheck
+  Report --> Empty{"No diff and no error?"}
+  Empty -->|"yes"| MinimizeOnly["minimize-pr-comments only (clears reports from earlier pushes)"] --> Done
+  Empty -->|"no"| Leak --> Outputs --> Post --> ErrCheck
   ErrCheck -->|"yes"| FailErr
   ErrCheck -->|"no"| Artifact --> Gate
   Gate -->|"yes"| FailGate
