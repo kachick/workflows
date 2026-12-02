@@ -34,16 +34,26 @@ const MaxVulnsPerPackage = 5
 // MaxTargetErrorSize is the maximum byte size for target error output in PR comments.
 const MaxTargetErrorSize = 2000
 
+const (
+	// maxInlineChainNodes caps displayed nodes in an inline dependency chain before collapsing the middle.
+	maxInlineChainNodes = 6
+	chainHeadNodes      = 3
+	chainTailNodes      = 2
+	// maxTargetsPerVuln caps how many target dependency paths are listed inline per vulnerable package.
+	maxTargetsPerVuln = 3
+)
+
 // TargetResult contains the diff status for a single target derivation.
 type TargetResult struct {
-	Target         string
-	BaseDrv        string
-	HeadDrv        string
-	DiffText       string
-	TreeText       string
-	WhyDependsText string
-	NoChange       bool
-	Error          string
+	Target          string
+	BaseDrv         string
+	HeadDrv         string
+	DiffText        string
+	TreeText        string
+	WhyDependsText  string
+	WhyDependsPaths map[string][]string
+	NoChange        bool
+	Error           string
 }
 
 // VulnerabilityResult contains newly introduced, resolved, and pre-existing vulnerabilities detected by OSV.
@@ -178,7 +188,7 @@ func Build(results []TargetResult, vulns VulnerabilityResult, maxSize int, headS
 		FullDiffText:            fullDiff,
 		FullTreeText:            fullTree,
 		FullWhyDependsText:      fullWhyDepends,
-		FullVulnerabilitiesText: FormatVulnerabilitiesText(vulns),
+		FullVulnerabilitiesText: formatVulnerabilitiesText(vulns, results),
 		HasDiff:                 hasAnyDiff,
 		HasErrors:               hasAnyError,
 		IsTruncated:             isTruncated,
@@ -190,6 +200,10 @@ func Build(results []TargetResult, vulns VulnerabilityResult, maxSize int, headS
 
 // FormatVulnerabilitiesText formats the complete vulnerability details for job artifacts.
 func FormatVulnerabilitiesText(vulns VulnerabilityResult) string {
+	return formatVulnerabilitiesText(vulns, nil)
+}
+
+func formatVulnerabilitiesText(vulns VulnerabilityResult, results []TargetResult) string {
 	if !vulns.Checked {
 		return "Vulnerability check was not enabled.\n"
 	}
@@ -199,7 +213,7 @@ func FormatVulnerabilitiesText(vulns VulnerabilityResult) string {
 
 	var sb strings.Builder
 	sb.WriteString("=== Vulnerability Scan Report ===\n\n")
-	sb.WriteString(fmt.Sprintf("Summary:\n  - Newly introduced: %d package(s)\n  - Resolved: %d package(s)\n  - Pre-existing (remained): %d package(s)\n\n",
+	sb.WriteString(fmt.Sprintf("Summary (derivation graph, includes build-time dependencies):\n  - Newly introduced: %d package(s)\n  - Resolved: %d package(s)\n  - Pre-existing (remained): %d package(s)\n\n",
 		len(vulns.NewVulns), len(vulns.ResolvedVulns), len(vulns.ExistingVulns)))
 
 	if len(vulns.NewVulns) > 0 {
@@ -210,6 +224,13 @@ func FormatVulnerabilitiesText(vulns VulnerabilityResult) string {
 				ids = append(ids, fmt.Sprintf("%s (https://osv.dev/vulnerability/%s)", v.ID, url.PathEscape(v.ID)))
 			}
 			sb.WriteString(fmt.Sprintf("- %s (%s): %s\n", pv.Package.Name, pv.Package.Version, strings.Join(ids, ", ")))
+			for _, tc := range collectTargetChains(results, pv.Package) {
+				if len(results) > 1 {
+					sb.WriteString(fmt.Sprintf("  via %s: %s\n", tc.target, strings.Join(tc.chain, " -> ")))
+				} else {
+					sb.WriteString(fmt.Sprintf("  via %s\n", strings.Join(tc.chain, " -> ")))
+				}
+			}
 		}
 		sb.WriteString("\n")
 	}
@@ -245,6 +266,53 @@ func FormatVulnerabilitiesText(vulns VulnerabilityResult) string {
 	return sb.String()
 }
 
+type targetChain struct {
+	target string
+	chain  []string
+}
+
+func collectTargetChains(results []TargetResult, pkg osv.Package) []targetChain {
+	if len(results) == 0 {
+		return nil
+	}
+	key := pkg.Name + "@" + pkg.Version
+	var chains []targetChain
+	for _, res := range results {
+		if chain := res.WhyDependsPaths[key]; len(chain) > 0 {
+			chains = append(chains, targetChain{
+				target: res.Target,
+				chain:  chain,
+			})
+		}
+	}
+	return chains
+}
+
+func formatDependencyChain(chain []string) string {
+	cleanNode := func(s string) string {
+		return inlineCode(strings.ReplaceAll(s, "\n", " "))
+	}
+
+	if len(chain) <= maxInlineChainNodes {
+		parts := make([]string, len(chain))
+		for i, node := range chain {
+			parts[i] = cleanNode(node)
+		}
+		return strings.Join(parts, " → ")
+	}
+
+	hidden := len(chain) - chainHeadNodes - chainTailNodes
+	parts := make([]string, 0, chainHeadNodes+1+chainTailNodes)
+	for _, node := range chain[:chainHeadNodes] {
+		parts = append(parts, cleanNode(node))
+	}
+	parts = append(parts, fmt.Sprintf("… (%d more)", hidden))
+	for _, node := range chain[len(chain)-chainTailNodes:] {
+		parts = append(parts, cleanNode(node))
+	}
+	return strings.Join(parts, " → ")
+}
+
 func codeFenceFor(s string) string {
 	fence := "```"
 	for strings.Contains(s, fence) {
@@ -264,7 +332,7 @@ func inlineCode(s string) string {
 	return delim + s + delim
 }
 
-func formatVulnItems(pvs []osv.PackageVulnerabilities, maxPerPkg int, summarizeAll bool) string {
+func formatVulnItems(pvs []osv.PackageVulnerabilities, results []TargetResult, maxPerPkg int, summarizeAll bool) string {
 	var sb strings.Builder
 	for _, pv := range pvs {
 		verCode := inlineCode(pv.Package.Version)
@@ -291,8 +359,27 @@ func formatVulnItems(pvs []osv.PackageVulnerabilities, maxPerPkg int, summarizeA
 			line += fmt.Sprintf(", and %d more (see `vulnerabilities.txt` artifact)", total-limit)
 		}
 		sb.WriteString(fmt.Sprintf("> - **%s** (%s): %s\n", html.EscapeString(pv.Package.Name), verCode, line))
+
+		chains := collectTargetChains(results, pv.Package)
+		shown := min(len(chains), maxTargetsPerVuln)
+		for _, tc := range chains[:shown] {
+			formattedChain := formatDependencyChain(tc.chain)
+			if len(results) > 1 {
+				sb.WriteString(fmt.Sprintf(">   - via %s: %s\n", inlineCode(tc.target), formattedChain))
+			} else {
+				sb.WriteString(fmt.Sprintf(">   - via %s\n", formattedChain))
+			}
+		}
+		if shown < len(chains) {
+			sb.WriteString(fmt.Sprintf(">   - and %d more target(s) (see `why-depends.txt` artifact)\n", len(chains)-shown))
+		}
 	}
 	return sb.String()
+}
+
+func formatVulnSummaryLine(vulns VulnerabilityResult) string {
+	return fmt.Sprintf("Summary (derivation graph, includes build-time dependencies): %d newly introduced, %d resolved, %d pre-existing package(s).",
+		len(vulns.NewVulns), len(vulns.ResolvedVulns), len(vulns.ExistingVulns))
 }
 
 func buildCommentMarkdown(results []TargetResult, vulns VulnerabilityResult, isTruncated bool, fullDiffLen int, targetHeadSize int, meta workflowmeta.Metadata, headerText string, summarizeVulns bool) string {
@@ -315,8 +402,9 @@ func buildCommentMarkdown(results []TargetResult, vulns VulnerabilityResult, isT
 	} else if len(vulns.NewVulns) > 0 {
 		md.WriteString("> [!CAUTION]\n")
 		md.WriteString("> **Newly Introduced Vulnerabilities Detected in Updated Closure**\n>\n")
+		md.WriteString(fmt.Sprintf("> %s\n>\n", formatVulnSummaryLine(vulns)))
 		md.WriteString("> The following updated packages introduce new known vulnerabilities from the OSV database:\n")
-		md.WriteString(formatVulnItems(vulns.NewVulns, MaxVulnsPerPackage, summarizeVulns))
+		md.WriteString(formatVulnItems(vulns.NewVulns, results, MaxVulnsPerPackage, summarizeVulns))
 		md.WriteString(">\n> *Note: This check fails intentionally when new vulnerabilities are detected, preventing automated merges (automerge) from introducing them without human review.*\n\n")
 	}
 
@@ -324,7 +412,7 @@ func buildCommentMarkdown(results []TargetResult, vulns VulnerabilityResult, isT
 		md.WriteString("> [!TIP]\n")
 		md.WriteString("> **Resolved Vulnerabilities in Updated Closure**\n>\n")
 		md.WriteString("> The following vulnerabilities were fixed or removed by this update:\n")
-		md.WriteString(formatVulnItems(vulns.ResolvedVulns, MaxVulnsPerPackage, summarizeVulns))
+		md.WriteString(formatVulnItems(vulns.ResolvedVulns, nil, MaxVulnsPerPackage, summarizeVulns))
 		md.WriteString("\n")
 	}
 
@@ -332,6 +420,9 @@ func buildCommentMarkdown(results []TargetResult, vulns VulnerabilityResult, isT
 	md.WriteString("> [!NOTE]\n")
 	if vulns.Checked && vulns.ScanError == "" && len(vulns.NewVulns) == 0 {
 		md.WriteString("> **Vulnerability Scan**: No newly introduced vulnerabilities detected in updated closure.\n")
+		if len(vulns.ResolvedVulns) > 0 || len(vulns.ExistingVulns) > 0 {
+			md.WriteString(fmt.Sprintf("> %s\n", formatVulnSummaryLine(vulns)))
+		}
 	}
 	if isTruncated {
 		md.WriteString(">\n")

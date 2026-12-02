@@ -48,7 +48,7 @@ flowchart TD
 - **Reusable workflow**:
   Provided as a reusable workflow (`workflow_call`) so other repositories can use it with only a few lines of configuration.
 - **Differential vulnerability scanning**:
-  Compares packages before and after closure updates against the OSV (Open Source Vulnerabilities) database in a single batch query. When newly introduced vulnerabilities are found, the PR comment includes a caution alert and the workflow fails intentionally to prevent unintended automerge. Resolved vulnerabilities are highlighted to help evaluate trade-offs, and pre-existing vulnerabilities are summarized without cluttering the summary.
+  Compares packages before and after closure updates against the OSV (Open Source Vulnerabilities) database in a single batch query. When newly introduced vulnerabilities are found, the PR comment includes a caution alert with inline `why-depends` paths and scan counts (new, resolved, pre-existing), and the workflow fails intentionally to prevent unintended automerge. Resolved vulnerabilities are highlighted to help evaluate trade-offs, and pre-existing vulnerabilities are summarized without cluttering the summary.
 - **Logic inside a dedicated CLI**:
   Keeps shell scripts minimal and puts core logic (diffing, truncation, and GitHub API operations) into a Go CLI to make local testing easy.
 

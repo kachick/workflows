@@ -159,15 +159,16 @@ func (e *Engine) diffTarget(ctx context.Context, baseRev string, target string) 
 	}
 
 	treeOut, _ := e.Exec.Run(ctx, "nix-store", "--query", "--tree", headDrv)
-	whyDependsOut := e.computeWhyDepends(ctx, headDrv, diffOut)
+	whyDependsOut, whyDependsPaths := e.computeWhyDepends(ctx, headDrv, diffOut)
 
 	return report.TargetResult{
-		Target:         target,
-		BaseDrv:        baseDrv,
-		HeadDrv:        headDrv,
-		DiffText:       diffOut,
-		TreeText:       treeOut,
-		WhyDependsText: whyDependsOut,
+		Target:          target,
+		BaseDrv:         baseDrv,
+		HeadDrv:         headDrv,
+		DiffText:        diffOut,
+		TreeText:        treeOut,
+		WhyDependsText:  whyDependsOut,
+		WhyDependsPaths: whyDependsPaths,
 	}
 }
 
@@ -181,15 +182,15 @@ func (e *Engine) diffTarget(ctx context.Context, baseRev string, target string) 
 // to a small number of packages, finishing in a reasonable time.
 // For any dependencies not listed, `tree.txt` (a single O(1) command) gives
 // the full dependency tree.
-func (e *Engine) computeWhyDepends(ctx context.Context, headDrv string, diffText string) string {
+func (e *Engine) computeWhyDepends(ctx context.Context, headDrv string, diffText string) (string, map[string][]string) {
 	pkgs := ExtractUpdatedPackages(diffText)
 	if len(pkgs) == 0 {
-		return ""
+		return "", nil
 	}
 
 	headPathsRaw, err := e.Exec.Run(ctx, "nix", "path-info", "-r", "--derivation", headDrv)
 	if err != nil {
-		return fmt.Sprintf("# Failed to query head derivation closure paths: %v\n", err)
+		return fmt.Sprintf("# Failed to query head derivation closure paths: %v\n", err), nil
 	}
 
 	pathMap := make(map[string]string)
@@ -206,11 +207,21 @@ func (e *Engine) computeWhyDepends(ctx context.Context, headDrv string, diffText
 	}
 
 	seenDrv := make(map[string]bool)
+	drvChains := make(map[string][]string)
+	whyDependsPaths := make(map[string][]string)
 	var b strings.Builder
 
 	for _, pkg := range pkgs {
 		drvPath := findMatchingDrv(pathMap, pkg)
-		if drvPath == "" || seenDrv[drvPath] {
+		if drvPath == "" {
+			continue
+		}
+
+		pkgKey := pkg.Name + "@" + pkg.Version
+		if seenDrv[drvPath] {
+			if chain := drvChains[drvPath]; len(chain) > 0 {
+				whyDependsPaths[pkgKey] = chain
+			}
 			continue
 		}
 		seenDrv[drvPath] = true
@@ -223,11 +234,18 @@ func (e *Engine) computeWhyDepends(ctx context.Context, headDrv string, diffText
 			trimmedOut := simplifyWhyDependsOutput(out)
 			if trimmedOut != "" {
 				b.WriteString(fmt.Sprintf("# why-depends for %s (%s)\n%s\n\n", pkg.Name, verLabel, trimmedOut))
+				if chain := parseWhyDependsChain(trimmedOut); len(chain) > 0 {
+					drvChains[drvPath] = chain
+					whyDependsPaths[pkgKey] = chain
+				}
 			}
 		}
 	}
 
-	return b.String()
+	if len(whyDependsPaths) == 0 {
+		whyDependsPaths = nil
+	}
+	return b.String(), whyDependsPaths
 }
 
 func findMatchingDrv(pathMap map[string]string, pkg Package) string {
@@ -305,4 +323,56 @@ func simplifyWhyDependsOutput(s string) string {
 	}
 
 	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func isTreePrefixRune(r rune) bool {
+	return r == ' ' || r == '\t' || r == '│' || r == '├' || r == '└' || r == '─'
+}
+
+// parseWhyDependsChain extracts the first root-to-leaf dependency path from simplified why-depends output.
+func parseWhyDependsChain(simplified string) []string {
+	trimmed := strings.TrimSpace(simplified)
+	if trimmed == "" {
+		return nil
+	}
+
+	if !strings.Contains(trimmed, "\n") && strings.Contains(trimmed, " -> ") {
+		parts := strings.Split(trimmed, " -> ")
+		chain := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if node := strings.TrimSpace(p); node != "" {
+				chain = append(chain, node)
+			}
+		}
+		return chain
+	}
+
+	var chain []string
+	prevIndent := -1
+	for line := range strings.SplitSeq(trimmed, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		indent := 0
+		byteOffset := 0
+		for i, r := range line {
+			if !isTreePrefixRune(r) {
+				byteOffset = i
+				break
+			}
+			indent++
+			byteOffset = len(line)
+		}
+		node := strings.TrimSpace(line[byteOffset:])
+		if node == "" {
+			continue
+		}
+		if len(chain) > 0 && indent <= prevIndent {
+			break
+		}
+		chain = append(chain, node)
+		prevIndent = indent
+	}
+
+	return chain
 }

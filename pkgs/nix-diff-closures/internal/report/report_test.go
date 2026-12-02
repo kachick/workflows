@@ -257,6 +257,112 @@ func TestBuildReport(t *testing.T) {
 		}
 	})
 
+	t.Run("includes inline dependency paths and vulnerability summary for newly introduced vulnerabilities", func(t *testing.T) {
+		deepChain := []string{
+			"nix-shell",
+			"renovate-44.247.1",
+			"nodejs-26.13.1",
+			"nodejs-slim-26.13.1",
+			"lief-1.0.0",
+			"python3.14-scikit-build-core-1.0.2",
+			"python3.14-cattrs-26.1.0",
+			"python3.14-cbor2-6.1.4",
+		}
+		results := []TargetResult{
+			{
+				Target:   "devShells.x86_64-linux.default",
+				DiffText: "patchelf: 0.19.2 → 0.15.2\npython3.14-cbor2: ∅ → 6.1.4\n",
+				WhyDependsPaths: map[string][]string{
+					"patchelf@0.15.2":        {"nix-shell", "stdenv-linux-no-cc", "patchelf-0.15.2"},
+					"python3.14-cbor2@6.1.4": deepChain,
+				},
+			},
+		}
+		vulnRes := VulnerabilityResult{
+			Checked: true,
+			NewVulns: []osv.PackageVulnerabilities{
+				{
+					Package:         osv.Package{Name: "patchelf", Version: "0.15.2"},
+					Vulnerabilities: []osv.Vulnerability{{ID: "GHSA-5pcj-3m26-w633"}},
+				},
+				{
+					Package:         osv.Package{Name: "python3.14-cbor2", Version: "6.1.4"},
+					Vulnerabilities: []osv.Vulnerability{{ID: "GHSA-3c37-wwvx-h642"}},
+				},
+			},
+			ResolvedVulns: []osv.PackageVulnerabilities{
+				{
+					Package:         osv.Package{Name: "brotli", Version: "1.2.0"},
+					Vulnerabilities: []osv.Vulnerability{{ID: "GHSA-9v8h-qqgm-4m35"}},
+				},
+			},
+			ExistingVulns: []osv.PackageVulnerabilities{
+				{
+					Package:         osv.Package{Name: "curl", Version: "8.23.0"},
+					Vulnerabilities: []osv.Vulnerability{{ID: "GHSA-674j-7m97-j2p9"}},
+				},
+			},
+		}
+
+		rep, err := Build(results, vulnRes, DefaultMaxSize, DefaultHeadSize, completeMeta, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		wantSummary := "> Summary (derivation graph, includes build-time dependencies): 2 newly introduced, 1 resolved, 1 pre-existing package(s)."
+		if !strings.Contains(rep.CommentMarkdown, wantSummary) {
+			t.Fatalf("expected summary line %q in comment, got:\n%s", wantSummary, rep.CommentMarkdown)
+		}
+		wantShortVia := ">   - via `nix-shell` → `stdenv-linux-no-cc` → `patchelf-0.15.2`"
+		if !strings.Contains(rep.CommentMarkdown, wantShortVia) {
+			t.Fatalf("expected short dependency chain %q in comment, got:\n%s", wantShortVia, rep.CommentMarkdown)
+		}
+		wantCollapsedVia := ">   - via `nix-shell` → `renovate-44.247.1` → `nodejs-26.13.1` → … (3 more) → `python3.14-cattrs-26.1.0` → `python3.14-cbor2-6.1.4`"
+		if !strings.Contains(rep.CommentMarkdown, wantCollapsedVia) {
+			t.Fatalf("expected collapsed dependency chain %q in comment, got:\n%s", wantCollapsedVia, rep.CommentMarkdown)
+		}
+		wantFullArtifactVia := "  via " + strings.Join(deepChain, " -> ")
+		if !strings.Contains(rep.FullVulnerabilitiesText, wantFullArtifactVia) {
+			t.Fatalf("expected full dependency chain %q in vulnerabilities.txt, got:\n%s", wantFullArtifactVia, rep.FullVulnerabilitiesText)
+		}
+	})
+
+	t.Run("prefixes target names and caps displayed targets for multi-target dependency paths", func(t *testing.T) {
+		var results []TargetResult
+		for i := 1; i <= 4; i++ {
+			results = append(results, TargetResult{
+				Target:   fmt.Sprintf("packages.x86_64-linux.app%d", i),
+				DiffText: "patchelf: 0.19.2 → 0.15.2\n",
+				WhyDependsPaths: map[string][]string{
+					"patchelf@0.15.2": {fmt.Sprintf("app%d", i), "patchelf-0.15.2"},
+				},
+			})
+		}
+		vulnRes := VulnerabilityResult{
+			Checked: true,
+			NewVulns: []osv.PackageVulnerabilities{
+				{
+					Package:         osv.Package{Name: "patchelf", Version: "0.15.2"},
+					Vulnerabilities: []osv.Vulnerability{{ID: "GHSA-5pcj-3m26-w633"}},
+				},
+			},
+		}
+
+		rep, err := Build(results, vulnRes, DefaultMaxSize, DefaultHeadSize, completeMeta, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(rep.CommentMarkdown, ">   - via `packages.x86_64-linux.app1`: `app1` → `patchelf-0.15.2`") {
+			t.Fatalf("expected target-prefixed path in comment, got:\n%s", rep.CommentMarkdown)
+		}
+		if strings.Contains(rep.CommentMarkdown, ">   - via `packages.x86_64-linux.app4`") {
+			t.Fatalf("expected 4th target path to be capped in comment, got:\n%s", rep.CommentMarkdown)
+		}
+		if !strings.Contains(rep.CommentMarkdown, ">   - and 1 more target(s) (see `why-depends.txt` artifact)") {
+			t.Fatalf("expected overflow target summary in comment, got:\n%s", rep.CommentMarkdown)
+		}
+	})
+
 	t.Run("formats no newly introduced vulnerabilities with note alert", func(t *testing.T) {
 		results := []TargetResult{
 			{
@@ -293,6 +399,10 @@ func TestBuildReport(t *testing.T) {
 		expectedNote := "> **Vulnerability Scan**: No newly introduced vulnerabilities detected in updated closure."
 		if !strings.Contains(rep.CommentMarkdown, expectedNote) {
 			t.Fatalf("expected note %q in comment markdown, got:\n%s", expectedNote, rep.CommentMarkdown)
+		}
+		expectedSummary := "> Summary (derivation graph, includes build-time dependencies): 0 newly introduced, 0 resolved, 1 pre-existing package(s)."
+		if !strings.Contains(rep.CommentMarkdown, expectedSummary) {
+			t.Fatalf("expected summary %q in comment markdown, got:\n%s", expectedSummary, rep.CommentMarkdown)
 		}
 		// CommentMarkdown should NOT show existing vulnerabilities details
 		if strings.Contains(rep.CommentMarkdown, "DEBIAN-CVE-2024-27297") {

@@ -122,6 +122,10 @@ func TestEngineRun(t *testing.T) {
 		if res.WhyDependsText == "" {
 			t.Fatal("expected WhyDependsText to be populated")
 		}
+		wantChain := []string{"drv", "bash-5.3"}
+		if !reflect.DeepEqual(res.WhyDependsPaths["bash@5.3"], wantChain) {
+			t.Fatalf("expected WhyDependsPaths[bash@5.3] = %#v, got %#v", wantChain, res.WhyDependsPaths["bash@5.3"])
+		}
 	})
 
 	t.Run("escapes special characters in baseRev for URL query", func(t *testing.T) {
@@ -278,6 +282,51 @@ func TestSimplifyWhyDependsOutput(t *testing.T) {
 			got := simplifyWhyDependsOutput(tt.input)
 			if got != tt.expected {
 				t.Fatalf("expected:\n%s\ngot:\n%s", tt.expected, got)
+			}
+		})
+	}
+}
+
+func TestParseWhyDependsChain(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected []string
+	}{
+		{
+			name:     "empty input returns nil",
+			input:    "",
+			expected: nil,
+		},
+		{
+			name: "extracts single chain from tree output",
+			input: `nix-shell
+└───stdenv-linux-no-cc
+    └───patchelf-0.15.2`,
+			expected: []string{"nix-shell", "stdenv-linux-no-cc", "patchelf-0.15.2"},
+		},
+		{
+			name: "stops at first branch when tree has multiple paths",
+			input: `nix-shell
+├───nixd-2.9.3
+│   └───python3-3.14.8
+│       └───Python-3.14.8.tar.xz
+└───typos-1.51.1
+    └───auditable-cargo-1.99.0`,
+			expected: []string{"nix-shell", "nixd-2.9.3", "python3-3.14.8", "Python-3.14.8.tar.xz"},
+		},
+		{
+			name:     "extracts arrow separated single line",
+			input:    "nix-shell -> bash-5.3",
+			expected: []string{"nix-shell", "bash-5.3"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := parseWhyDependsChain(tt.input)
+			if !reflect.DeepEqual(got, tt.expected) {
+				t.Fatalf("expected %#v, got %#v", tt.expected, got)
 			}
 		})
 	}
