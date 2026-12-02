@@ -70,11 +70,32 @@ archlinux-chromium: 146-drop-unknown-clang-flag.patch.drv → ∅
 			diffText: `
 QuickCheck: 2.15.0.1-r1.cabal.drv, 2.15.0.1.drv, 2.15.0.1.tar.gz.drv → 2.16.0.0.drv, 2.16.0.0.tar.gz.drv
 foo: 1.0.tar.xz.drv, 1.0.zip.drv → 1.1.drv, 1.1.tar.zst.drv
+libpsl: 0.21.5.drv, 0.21.5.tar.lz.drv → 0.23.3.drv, 0.23.3.tar.lz.drv
 bar: 93a56205.diff.drv → ∅
 `,
 			expected: []Package{
 				{Name: "QuickCheck", Version: "2.16.0.0"},
 				{Name: "foo", Version: "1.1"},
+				{Name: "libpsl", Version: "0.23.3"},
+			},
+		},
+		{
+			name: "ignores Nix internal builder suffix tokens that break OSV version comparison",
+			diffText: `
+bcrypt: ∅ → 5.0.0-vendor-staging.drv, 5.0.0-vendor.drv
+cryptography: ∅ → 50.0.2-vendor-staging.drv, 50.0.2-vendor.drv
+dprint: 0.64.1-vendor-staging.drv, 0.64.1-vendor.drv, 0.64.1.drv → 0.65.0-vendor-staging.drv, 0.65.0-vendor.drv, 0.65.0.drv
+gh: 2.103.3-go-modules.drv, 2.103.3.drv → 2.106.0-go-modules.drv, 2.106.0.drv
+nodejs-slim: 24.21.0-source.drv, 24.21.0.drv → 24.22.3-source.drv, 24.22.3.drv
+python3: 3.14.8-env.drv, 3.14.8.drv → 3.14.10-env-bin.drv, 3.14.10-env.drv, 3.14.10.drv
+web-tool: 1.0.0-npm-deps.drv, 1.0.0-pnpm-deps.drv, 1.0.0-yarn-deps.drv → 1.1.0-npm-deps.drv, 1.1.0-pnpm-deps.drv, 1.1.0-yarn-deps.drv, 1.1.0.drv
+`,
+			expected: []Package{
+				{Name: "dprint", Version: "0.65.0"},
+				{Name: "gh", Version: "2.106.0"},
+				{Name: "nodejs-slim", Version: "24.22.3"},
+				{Name: "python3", Version: "3.14.10"},
+				{Name: "web-tool", Version: "1.1.0"},
 			},
 		},
 	}

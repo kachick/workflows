@@ -83,18 +83,33 @@ func ExtractUpdatedPackages(diffText string) []Package {
 	return after
 }
 
-// nonVersionSuffixes lists source archive and metadata derivation suffixes that appear
-// alongside real package versions in derivation closure diffs (for example, "2.16.0.0.tar.gz.drv"
-// or "2.15.0.1-r1.cabal.drv"). Querying OSV with these adds noise and inflates batch sizes.
+// nonVersionSuffixes lists source archive, metadata, and Nix builder helper suffixes
+// that appear alongside real package versions in derivation closure diffs (for example,
+// "2.16.0.0.tar.gz.drv", "2.15.0.1-r1.cabal.drv", or "5.0.0-vendor.drv").
+//
+// Why drop Nix builder suffixes (such as -vendor and -vendor-staging) instead of keeping them:
+// OSV compares versions using ecosystem rules. SemVer treats "5.0.0-vendor" as a pre-release
+// older than "5.0.0", and PyPI (PEP 440) treats invalid suffixes as legacy versions older than
+// all normal releases, falsely reporting already-fixed vulnerabilities on updated packages.
 var nonVersionSuffixes = []string{
 	".tar.gz",
 	".tar.xz",
 	".tar.bz2",
 	".tar.zst",
+	".tar.lz",
 	".tgz",
 	".zip",
 	".cabal",
 	".diff",
+	"-vendor-staging",
+	"-vendor",
+	"-go-modules",
+	"-npm-deps",
+	"-pnpm-deps",
+	"-yarn-deps",
+	"-source",
+	"-env-bin",
+	"-env",
 }
 
 func isNonVersionToken(token string) bool {
