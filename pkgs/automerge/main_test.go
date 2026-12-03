@@ -1341,6 +1341,24 @@ func TestCheckRenovateBump(t *testing.T) {
 			wantReason: "non-breaking update",
 		},
 		{
+			name:       "bundler quoted pessimistic range update",
+			body:       "This PR contains the following updates:\n\n| Package | Change | [Age](https://docs.renovatebot.com/merge-confidence/) |\n|---|---|---|\n| [test-unit](https://test-unit.github.io/) ([source](https://redirect.github.com/test-unit/test-unit)) | `'~> 3.7.8'` → `'~> 3.7.9'` | ![age](url) |\n",
+			disallowed: false,
+			wantReason: "non-breaking update",
+		},
+		{
+			name:       "bundler double-quoted pessimistic range major update disallowed",
+			body:       "This PR contains the following updates:\n\n| Package | Change |\n|---|---|\n| [test-unit](https://test-unit.github.io/) | `\"~> 3.7.8\"` → `\"~> 4.0.0\"` |\n",
+			disallowed: true,
+			wantReason: `major update ("~> 3.7.8" -> "~> 4.0.0")`,
+		},
+		{
+			name:       "bundler compound constraint update fails closed",
+			body:       "This PR contains the following updates:\n\n| Package | Change |\n|---|---|\n| [irb](https://redirect.github.com/ruby/irb) | `'>= 1.14.0', '< 2.0'` → `'>= 1.14.1', '< 2.0'` |\n",
+			disallowed: true,
+			wantReason: "unrecognized version format ('>= 1.14.0', '< 2.0' -> '>= 1.14.1', '< 2.0')",
+		},
+		{
 			name:       "bundler pessimistic range major update disallowed",
 			body:       "This PR contains the following updates:\n\n| Package | Type | Update | Change |\n|---|---|---|---|\n| [rubocop](https://rubocop.org) | bundler | major | `~> 1.60.0` → `~> 2.0.0` |\n",
 			disallowed: true,
@@ -2165,6 +2183,11 @@ func TestCheckVersionBumpFailClosed(t *testing.T) {
 	}{
 		{">=1.0.0 <2.0.0", ">=1.0.0 <3.0.0", true},
 		{"1.x || 2.x", "1.x || 3.x", true},
+		{"'~> 1.0'", "'~> 1.0', '>= 1.0.16'", true},
+		{"'~> 3.7.8\"", "'~> 3.7.9\"", true},
+		{`"'1.0.0'"`, `"'1.0.1'"`, true},
+		{"''", "'1.0.0'", true},
+		{`"1.92.2"`, `"1.92.3"`, false},
 		{"", "v", true},
 		{"abc", "abc", true},
 		{"1.0.0", "1.2.3", false},

@@ -390,11 +390,19 @@ func parseConfig(args []string) (*Config, error) {
 
 // Why trim range and version prefixes in a generic loop:
 // Package managers in Renovate and Dependabot output various version range prefixes
-// (e.g. "^6.28.1" in npm, "~> 1.60.0" in bundler, ">= 2.0" in cargo, "v1.2.3" in go).
+// (e.g. "^6.28.1" in npm, "'~> 3.7.8'" in bundler, ">= 2.0" in cargo, "v1.2.3" in go).
 // Stripping these prefixes generically avoids fragile per-ecosystem parsers while
 // preserving SemVer major comparison.
 func trimVersionPrefix(v string) string {
 	cleaned := strings.TrimSpace(v)
+	// Renovate's bundler and gemspec managers keep surrounding Ruby quotes in currentValue/newValue.
+	// Unquote only a single matching pair without inner quotes so compound constraints fail closed.
+	if len(cleaned) >= 2 && (cleaned[0] == '\'' || cleaned[0] == '"') && cleaned[len(cleaned)-1] == cleaned[0] {
+		inner := cleaned[1 : len(cleaned)-1]
+		if !strings.ContainsAny(inner, `'"`) {
+			cleaned = strings.TrimSpace(inner)
+		}
+	}
 	for {
 		orig := cleaned
 		cleaned = strings.TrimPrefix(cleaned, "^")
