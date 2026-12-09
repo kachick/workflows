@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -36,6 +37,7 @@ type cliConfig struct {
 	repoDir            string
 	stepSummaryOut     bool
 	checkVulns         bool
+	ignoreVulnPkgs     string
 	osvEndpoint        string
 	failOnVuln         bool
 }
@@ -59,6 +61,7 @@ func parseConfig(args []string) (cliConfig, error) {
 	fs.StringVar(&cfg.repoDir, "repo-dir", ".", "Repository root directory")
 	fs.BoolVar(&cfg.stepSummaryOut, "write-step-summary", true, "Whether to append to $GITHUB_STEP_SUMMARY")
 	fs.BoolVar(&cfg.checkVulns, "check-vulnerabilities", true, "Check updated packages against OSV API")
+	fs.StringVar(&cfg.ignoreVulnPkgs, "ignore-vulnerability-packages", "", "Package names to skip during OSV vulnerability scan (comma or newline separated, exact match)")
 	fs.StringVar(&cfg.osvEndpoint, "osv-endpoint", osv.DefaultEndpoint, "OSV API batch query endpoint")
 	fs.BoolVar(&cfg.failOnVuln, "fail-on-vulnerability", false, "Exit with non-zero status if vulnerabilities are detected")
 
@@ -105,6 +108,9 @@ func parseConfig(args []string) (cliConfig, error) {
 			cfg.checkVulns = b
 		}
 	}
+	if !explicit["ignore-vulnerability-packages"] && cfg.ignoreVulnPkgs == "" {
+		cfg.ignoreVulnPkgs = os.Getenv("IGNORE_VULNERABILITY_PACKAGES")
+	}
 	if !explicit["osv-endpoint"] {
 		if envVal := strings.TrimSpace(os.Getenv("OSV_ENDPOINT")); envVal != "" {
 			cfg.osvEndpoint = envVal
@@ -128,6 +134,60 @@ func parseConfig(args []string) (cliConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+// parseIgnorePackages parses comma- or newline-separated package names to skip from OSV scanning.
+//
+// Why exact names instead of glob/prefix matching:
+// Skipping packages weakens vulnerability coverage, so matching fails closed on exact package names
+// (for example, "linux" does not silently skip "linux-pam" or "util-linux").
+func parseIgnorePackages(input string) map[string]bool {
+	ignored := make(map[string]bool)
+	for item := range strings.FieldsFuncSeq(input, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ','
+	}) {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		ignored[trimmed] = true
+	}
+	return ignored
+}
+
+func filterIgnoredPackages(before, after []osv.Package, ignored map[string]bool) (filteredBefore, filteredAfter []osv.Package, skipped []string) {
+	if len(ignored) == 0 {
+		return before, after, nil
+	}
+
+	skippedSet := make(map[string]bool)
+	filteredBefore = make([]osv.Package, 0, len(before))
+	for _, p := range before {
+		if ignored[p.Name] {
+			skippedSet[p.Name] = true
+			continue
+		}
+		filteredBefore = append(filteredBefore, p)
+	}
+
+	filteredAfter = make([]osv.Package, 0, len(after))
+	for _, p := range after {
+		if ignored[p.Name] {
+			skippedSet[p.Name] = true
+			continue
+		}
+		filteredAfter = append(filteredAfter, p)
+	}
+
+	if len(skippedSet) > 0 {
+		skipped = make([]string, 0, len(skippedSet))
+		for name := range skippedSet {
+			skipped = append(skipped, name)
+		}
+		slices.Sort(skipped)
+	}
+
+	return filteredBefore, filteredAfter, skipped
 }
 
 func classifyVulnerabilities(beforePkgs, afterPkgs []osv.Package, batchResults []osv.PackageVulnerabilities) report.VulnerabilityResult {
@@ -300,6 +360,14 @@ func run(args []string) error {
 			}
 		}
 
+		ignoredPkgs := parseIgnorePackages(cfg.ignoreVulnPkgs)
+		var skippedPkgs []string
+		beforePkgs, afterPkgs, skippedPkgs = filterIgnoredPackages(beforePkgs, afterPkgs, ignoredPkgs)
+		vulnRes.SkippedPackages = skippedPkgs
+		if len(skippedPkgs) > 0 {
+			fmt.Printf("Skipping OSV vulnerability scan for %d configured package(s): %s\n", len(skippedPkgs), strings.Join(skippedPkgs, ", "))
+		}
+
 		allQueryPkgs := make([]osv.Package, 0, len(beforePkgs)+len(afterPkgs))
 		seenQuery := make(map[string]bool)
 		for _, p := range append(beforePkgs, afterPkgs...) {
@@ -319,6 +387,7 @@ func run(args []string) error {
 				fmt.Fprintf(os.Stderr, "Error: failed to query OSV API: %v\n", err)
 			} else {
 				vulnRes = classifyVulnerabilities(beforePkgs, afterPkgs, batchResults)
+				vulnRes.SkippedPackages = skippedPkgs
 			}
 		}
 	}
@@ -383,7 +452,11 @@ func run(args []string) error {
 	}
 
 	if cfg.checkVulns && osvScanErr == nil {
-		fmt.Printf("Vulnerability scan: %d newly introduced, %d resolved, %d pre-existing package(s)\n", len(rep.Vulnerabilities), len(rep.ResolvedVulnerabilities), len(rep.ExistingVulnerabilities))
+		if len(vulnRes.SkippedPackages) > 0 {
+			fmt.Printf("Vulnerability scan: %d newly introduced, %d resolved, %d pre-existing, %d skipped package(s)\n", len(rep.Vulnerabilities), len(rep.ResolvedVulnerabilities), len(rep.ExistingVulnerabilities), len(vulnRes.SkippedPackages))
+		} else {
+			fmt.Printf("Vulnerability scan: %d newly introduced, %d resolved, %d pre-existing package(s)\n", len(rep.Vulnerabilities), len(rep.ResolvedVulnerabilities), len(rep.ExistingVulnerabilities))
+		}
 	}
 
 	if !hasReport {

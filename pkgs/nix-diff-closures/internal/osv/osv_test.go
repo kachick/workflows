@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -261,10 +263,13 @@ func TestQueryBatch(t *testing.T) {
 		}
 	})
 
-	t.Run("uses DefaultBatchSize for NewClient", func(t *testing.T) {
+	t.Run("uses defaults for NewClient", func(t *testing.T) {
 		client := NewClient("")
 		if client.BatchSize != DefaultBatchSize {
 			t.Fatalf("expected BatchSize %d, got %d", DefaultBatchSize, client.BatchSize)
+		}
+		if client.MaxConcurrency != DefaultMaxConcurrency {
+			t.Fatalf("expected MaxConcurrency %d, got %d", DefaultMaxConcurrency, client.MaxConcurrency)
 		}
 		if client.HTTPClient.Timeout != DefaultTimeout {
 			t.Fatalf("expected Timeout %v, got %v", DefaultTimeout, client.HTTPClient.Timeout)
@@ -272,15 +277,19 @@ func TestQueryBatch(t *testing.T) {
 	})
 
 	t.Run("chunks large batches and follows next_page_token", func(t *testing.T) {
-		calls := 0
+		var calls atomic.Int32
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls++
+			calls.Add(1)
 			var req batchQueryRequest
 			if err := json.UnmarshalRead(r.Body, &req); err != nil {
-				t.Fatalf("failed to decode request: %v", err)
+				t.Errorf("failed to decode request: %v", err)
+				http.Error(w, "decode failed", http.StatusBadRequest)
+				return
 			}
 			if len(req.Queries) > 2 {
-				t.Fatalf("expected batch size <= 2, got %d", len(req.Queries))
+				t.Errorf("expected batch size <= 2, got %d", len(req.Queries))
+				http.Error(w, "batch too large", http.StatusBadRequest)
+				return
 			}
 
 			res := batchQueryResponse{Results: make([]queryResult, len(req.Queries))}
@@ -317,8 +326,8 @@ func TestQueryBatch(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if calls != 3 {
-			t.Fatalf("expected 3 HTTP calls (2 chunks + 1 next_page_token), got %d", calls)
+		if gotCalls := calls.Load(); gotCalls != 3 {
+			t.Fatalf("expected 3 HTTP calls (2 chunks + 1 next_page_token), got %d", gotCalls)
 		}
 		expected := []PackageVulnerabilities{
 			{
@@ -335,25 +344,62 @@ func TestQueryBatch(t *testing.T) {
 		}
 	})
 
-	t.Run("caps batch size on follow-up pagination rounds", func(t *testing.T) {
-		var batchSizes []int
+	t.Run("runs follow-up pagination as single-query concurrent requests within MaxConcurrency", func(t *testing.T) {
+		var mu sync.Mutex
+		var followUpBatchSizes []int
+		var inFlight atomic.Int32
+		var maxInFlight atomic.Int32
+		followUpBarrier := make(chan struct{})
+		var arrived atomic.Int32
+
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+
 			var req batchQueryRequest
 			if err := json.UnmarshalRead(r.Body, &req); err != nil {
-				t.Fatalf("failed to decode request: %v", err)
+				t.Errorf("failed to decode request: %v", err)
+				http.Error(w, "decode failed", http.StatusBadRequest)
+				return
 			}
-			batchSizes = append(batchSizes, len(req.Queries))
+
+			isFollowUp := len(req.Queries) > 0 && req.Queries[0].PageToken != ""
+			if isFollowUp {
+				mu.Lock()
+				followUpBatchSizes = append(followUpBatchSizes, len(req.Queries))
+				mu.Unlock()
+
+				if arrived.Add(1) == 2 {
+					close(followUpBarrier)
+				}
+				select {
+				case <-followUpBarrier:
+				case <-time.After(2 * time.Second):
+				}
+			}
 
 			res := batchQueryResponse{Results: make([]queryResult, len(req.Queries))}
 			for i, q := range req.Queries {
-				if q.PageToken == "" {
+				switch q.PageToken {
+				case "":
 					res.Results[i] = queryResult{
 						Vulns:         []Vulnerability{{ID: "CVE-2026-0001"}},
 						NextPageToken: "page2",
 					}
-				} else {
+				case "page2":
 					res.Results[i] = queryResult{
-						Vulns: []Vulnerability{{ID: "CVE-2026-0002"}},
+						Vulns:         []Vulnerability{{ID: "CVE-2026-0002"}},
+						NextPageToken: "page3",
+					}
+				default:
+					res.Results[i] = queryResult{
+						Vulns: []Vulnerability{{ID: "CVE-2026-0003"}},
 					}
 				}
 			}
@@ -363,6 +409,7 @@ func TestQueryBatch(t *testing.T) {
 		defer ts.Close()
 
 		client := NewClient(ts.URL)
+		client.MaxConcurrency = 2
 		pkgs := []Package{
 			{Name: "pkg1", Version: "1.0"},
 			{Name: "pkg2", Version: "1.0"},
@@ -377,9 +424,86 @@ func TestQueryBatch(t *testing.T) {
 		if len(results) != 4 {
 			t.Fatalf("expected 4 affected packages, got %d", len(results))
 		}
-		expectedBatchSizes := []int{4, 3, 1}
-		if !reflect.DeepEqual(batchSizes, expectedBatchSizes) {
-			t.Fatalf("expected batch sizes %v, got %v", expectedBatchSizes, batchSizes)
+		for i, pv := range results {
+			if pv.Package != pkgs[i] {
+				t.Fatalf("result[%d].Package = %+v, want %+v", i, pv.Package, pkgs[i])
+			}
+			wantVulns := []Vulnerability{{ID: "CVE-2026-0001"}, {ID: "CVE-2026-0002"}, {ID: "CVE-2026-0003"}}
+			if !reflect.DeepEqual(pv.Vulnerabilities, wantVulns) {
+				t.Fatalf("result[%d].Vulnerabilities = %+v, want %+v", i, pv.Vulnerabilities, wantVulns)
+			}
+		}
+		if len(followUpBatchSizes) != 8 {
+			t.Fatalf("expected 8 follow-up requests (4 packages x 2 pages), got %d", len(followUpBatchSizes))
+		}
+		for i, sz := range followUpBatchSizes {
+			if sz != 1 {
+				t.Fatalf("followUpBatchSizes[%d] = %d, want 1", i, sz)
+			}
+		}
+		if gotMax := maxInFlight.Load(); gotMax != 2 {
+			t.Fatalf("expected max concurrency 2, got %d", gotMax)
+		}
+	})
+
+	t.Run("limits concurrency across initial batch chunks and cancels on error", func(t *testing.T) {
+		var inFlight atomic.Int32
+		var maxInFlight atomic.Int32
+		started := make(chan struct{}, 2)
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+
+			var req batchQueryRequest
+			if err := json.UnmarshalRead(r.Body, &req); err != nil {
+				http.Error(w, "decode failed", http.StatusBadRequest)
+				return
+			}
+
+			if len(req.Queries) == 1 && req.Queries[0].Package.Name == "bad-pkg" {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			res := batchQueryResponse{Results: make([]queryResult, len(req.Queries))}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.MarshalWrite(w, res)
+		}))
+		defer ts.Close()
+
+		client := NewClient(ts.URL)
+		client.BatchSize = 1
+		client.MaxConcurrency = 2
+		pkgs := []Package{
+			{Name: "pkg1", Version: "1.0"},
+			{Name: "bad-pkg", Version: "1.0"},
+			{Name: "pkg3", Version: "1.0"},
+			{Name: "pkg4", Version: "1.0"},
+		}
+
+		_, err := client.QueryBatch(context.Background(), pkgs)
+		if err == nil {
+			t.Fatal("expected error when a chunk returns 400, got nil")
+		}
+		if gotMax := maxInFlight.Load(); gotMax > 2 {
+			t.Fatalf("expected max concurrency <= 2, got %d", gotMax)
 		}
 	})
 

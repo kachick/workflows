@@ -602,6 +602,65 @@ func TestBuildReport(t *testing.T) {
 			t.Fatalf("must not claim no vulnerabilities when OSV scan failed:\n%s", rep.CommentMarkdown)
 		}
 	})
+
+	t.Run("notes skipped packages in PR comment and vulnerabilities artifact", func(t *testing.T) {
+		results := []TargetResult{
+			{
+				Target:   "nixosConfigurations.desktop.config.system.build.toplevel",
+				DiffText: "linux: 6.18.66 → 6.18.67\n",
+			},
+		}
+		vulnRes := VulnerabilityResult{
+			Checked:         true,
+			SkippedPackages: []string{"linux", "linux-headers"},
+		}
+
+		rep, err := Build(results, vulnRes, DefaultMaxSize, DefaultHeadSize, completeMeta, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		wantNote := "> **Vulnerability Scan (Skipped)**: `linux`, `linux-headers` (excluded by `ignore-vulnerability-packages`)."
+		if !strings.Contains(rep.CommentMarkdown, wantNote) {
+			t.Fatalf("expected skipped packages note %q in comment, got:\n%s", wantNote, rep.CommentMarkdown)
+		}
+		wantArtifact := "  - Skipped (ignore-vulnerability-packages): 2 package(s) (linux, linux-headers)"
+		if !strings.Contains(rep.FullVulnerabilitiesText, wantArtifact) {
+			t.Fatalf("expected skipped packages summary %q in vulnerabilities.txt, got:\n%s", wantArtifact, rep.FullVulnerabilitiesText)
+		}
+	})
+
+	t.Run("notes skipped packages even when other packages have new vulnerabilities", func(t *testing.T) {
+		results := []TargetResult{
+			{
+				Target:   "nixosConfigurations.desktop.config.system.build.toplevel",
+				DiffText: "linux: 6.18.66 → 6.18.67\nzod: 3.22.0 → 3.22.4\n",
+			},
+		}
+		vulnRes := VulnerabilityResult{
+			Checked:         true,
+			SkippedPackages: []string{"linux"},
+			NewVulns: []osv.PackageVulnerabilities{
+				{
+					Package:         osv.Package{Name: "zod", Version: "3.22.4"},
+					Vulnerabilities: []osv.Vulnerability{{ID: "GHSA-m95q-7qp3-xv42"}},
+				},
+			},
+		}
+
+		rep, err := Build(results, vulnRes, DefaultMaxSize, DefaultHeadSize, completeMeta, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		if !strings.Contains(rep.CommentMarkdown, "> [!CAUTION]") {
+			t.Fatal("expected caution alert for new vulnerabilities")
+		}
+		wantNote := "> [!NOTE]\n> **Vulnerability Scan (Skipped)**: `linux` (excluded by `ignore-vulnerability-packages`)."
+		if !strings.Contains(rep.CommentMarkdown, wantNote) {
+			t.Fatalf("expected skipped packages note %q in comment, got:\n%s", wantNote, rep.CommentMarkdown)
+		}
+	})
 }
 
 func TestEnsureSafeCommentLength(t *testing.T) {

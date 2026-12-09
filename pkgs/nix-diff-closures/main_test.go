@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/kachick/workflows/pkgs/nix-diff-closures/internal/osv"
@@ -11,6 +12,7 @@ func TestParseConfigPrecedenceAndValidation(t *testing.T) {
 		t.Setenv("BASE_SHA", "env-sha")
 		t.Setenv("TARGETS", "env-target")
 		t.Setenv("CHECK_VULNERABILITIES", "false")
+		t.Setenv("IGNORE_VULNERABILITY_PACKAGES", "env-pkg")
 		t.Setenv("OSV_ENDPOINT", "https://env.example/osv")
 		t.Setenv("FAIL_ON_VULNERABILITY", "true")
 
@@ -18,6 +20,7 @@ func TestParseConfigPrecedenceAndValidation(t *testing.T) {
 			"--base-rev=cli-sha",
 			"--targets=cli-target",
 			"--check-vulnerabilities=true",
+			"--ignore-vulnerability-packages=linux",
 			"--osv-endpoint=https://cli.example/osv",
 			"--fail-on-vulnerability=false",
 		})
@@ -30,11 +33,28 @@ func TestParseConfigPrecedenceAndValidation(t *testing.T) {
 		if !cfg.checkVulns {
 			t.Error("expected checkVulns=true from CLI flag")
 		}
+		if cfg.ignoreVulnPkgs != "linux" {
+			t.Errorf("ignoreVulnPkgs = %q, want %q", cfg.ignoreVulnPkgs, "linux")
+		}
 		if cfg.osvEndpoint != "https://cli.example/osv" {
 			t.Errorf("osvEndpoint = %q, want CLI value", cfg.osvEndpoint)
 		}
 		if cfg.failOnVuln {
 			t.Error("expected failOnVuln=false from CLI flag")
+		}
+	})
+
+	t.Run("loads ignore-vulnerability-packages from environment variable", func(t *testing.T) {
+		t.Setenv("BASE_SHA", "abc")
+		t.Setenv("TARGETS", "devShells.x86_64-linux.default")
+		t.Setenv("IGNORE_VULNERABILITY_PACKAGES", "linux\nlinux-headers")
+
+		cfg, err := parseConfig(nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.ignoreVulnPkgs != "linux\nlinux-headers" {
+			t.Errorf("ignoreVulnPkgs = %q, want env value", cfg.ignoreVulnPkgs)
 		}
 	})
 
@@ -83,5 +103,57 @@ func TestClassifyVulnerabilities(t *testing.T) {
 	}
 	if len(got.ResolvedVulns) != 2 {
 		t.Errorf("expected 2 resolved package entries (openssl + curl), got %+v", got.ResolvedVulns)
+	}
+}
+
+func TestParseAndFilterIgnoredPackages(t *testing.T) {
+	ignored := parseIgnorePackages(`
+		# Skip Linux kernel packages that trigger excessive OSV distro pagination
+		linux, linux-headers
+		unused-pkg
+
+		linux
+	`)
+	wantIgnored := map[string]bool{
+		"linux":         true,
+		"linux-headers": true,
+		"unused-pkg":    true,
+	}
+	if !reflect.DeepEqual(ignored, wantIgnored) {
+		t.Fatalf("parseIgnorePackages() = %#v, want %#v", ignored, wantIgnored)
+	}
+
+	before := []osv.Package{
+		{Name: "linux", Version: "6.18.66"},
+		{Name: "linux-pam", Version: "1.7.0"},
+		{Name: "openssl", Version: "3.0.0"},
+	}
+	after := []osv.Package{
+		{Name: "linux", Version: "6.18.67"},
+		{Name: "linux-headers", Version: "6.18.67"},
+		{Name: "util-linux", Version: "2.41.0"},
+		{Name: "openssl", Version: "3.0.1"},
+	}
+
+	gotBefore, gotAfter, skipped := filterIgnoredPackages(before, after, ignored)
+
+	wantBefore := []osv.Package{
+		{Name: "linux-pam", Version: "1.7.0"},
+		{Name: "openssl", Version: "3.0.0"},
+	}
+	wantAfter := []osv.Package{
+		{Name: "util-linux", Version: "2.41.0"},
+		{Name: "openssl", Version: "3.0.1"},
+	}
+	wantSkipped := []string{"linux", "linux-headers"}
+
+	if !reflect.DeepEqual(gotBefore, wantBefore) {
+		t.Errorf("filteredBefore = %#v, want %#v", gotBefore, wantBefore)
+	}
+	if !reflect.DeepEqual(gotAfter, wantAfter) {
+		t.Errorf("filteredAfter = %#v, want %#v", gotAfter, wantAfter)
+	}
+	if !reflect.DeepEqual(skipped, wantSkipped) {
+		t.Errorf("skipped = %#v, want %#v", skipped, wantSkipped)
 	}
 }

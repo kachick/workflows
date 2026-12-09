@@ -9,7 +9,7 @@ flowchart TD
   Start["pull_request on flake.lock (fetch-depth: 0, github.token)"]
   Diff["Evaluate base vs head derivations (nix path-info + nix store diff-closures)"]
   OSV{"check-vulnerabilities?"}
-  Query["OSV batch query (POST /v1/querybatch) and classify New / Resolved / Existing"]
+  Query["Filter ignored packages, query OSV (POST /v1/querybatch), and classify New / Resolved / Existing"]
   Report["Build report (UTF-8 safe truncate + full artifact files)"]
   Leak["internal/leakcheck (betterleaks pre-flight scan)"]
   Outputs["Write GITHUB_OUTPUT and GITHUB_STEP_SUMMARY"]
@@ -48,7 +48,7 @@ flowchart TD
 - **Reusable workflow**:
   Provided as a reusable workflow (`workflow_call`) so other repositories can use it with only a few lines of configuration.
 - **Differential vulnerability scanning**:
-  Compares packages before and after closure updates against the OSV (Open Source Vulnerabilities) database in a single batch query. When newly introduced vulnerabilities are found, the PR comment includes a caution alert with inline `why-depends` paths and scan counts (new, resolved, pre-existing), and the workflow fails intentionally to prevent unintended automerge. Resolved vulnerabilities are highlighted to help evaluate trade-offs, and pre-existing vulnerabilities are summarized without cluttering the summary.
+  Compares packages before and after closure updates against the OSV (Open Source Vulnerabilities) database using bounded concurrent batch queries. When newly introduced vulnerabilities are found, the PR comment includes a caution alert with inline `why-depends` paths and scan counts (new, resolved, pre-existing), and the workflow fails intentionally to prevent unintended automerge. Resolved vulnerabilities are highlighted to help evaluate trade-offs, and pre-existing vulnerabilities are summarized without cluttering the summary. Callers can opt in to skip specific package names (exact match) from OSV scanning via `ignore-vulnerability-packages` (for example, `linux` on NixOS targets that trigger heavy distro-feed pagination); any skipped packages present in the diff are noted in the PR comment and logs.
 - **Logic inside a dedicated CLI**:
   Keeps shell scripts minimal and puts core logic (diffing, truncation, and GitHub API operations) into a Go CLI to make local testing easy.
 
@@ -76,6 +76,9 @@ jobs:
         devShells.x86_64-linux.default
         nixosConfigurations.desktop.config.system.build.toplevel
         homeConfigurations.kachick.activationPackage
+      # Optional: skip exact package names from OSV scanning while keeping closure diffs intact
+      ignore-vulnerability-packages: |
+        linux
 ```
 
 ### Tips: External API Limits in Downstream Jobs

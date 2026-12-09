@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,21 +29,22 @@ const DefaultBatchSize = 100
 // DefaultTimeout is the per-request HTTP timeout for OSV API calls.
 //
 // Why 90s:
-// Paginated follow-up requests for large packages (such as linux) can take 30-40s
-// when before/after queries share a batch.
+// Paginated follow-up requests for large packages (such as linux) can still take
+// tens of seconds on the OSV backend even when queried one package at a time.
 const DefaultTimeout = 90 * time.Second
+
+// DefaultMaxConcurrency caps simultaneous OSV API requests per QueryBatch call.
+//
+// Why 6:
+// Running batch chunks and paginated follow-ups serially slows large updates
+// to tens of minutes. A small fixed limit speeds up multi-chunk and before/after
+// pagination without flooding the shared public OSV endpoint across repositories.
+const DefaultMaxConcurrency = 6
 
 const (
 	defaultMaxRetries     = 3
 	defaultRetryBaseDelay = 1 * time.Second
 	maxPaginationRounds   = 100
-	// paginationBatchSize caps batch size on follow-up pagination rounds (round > 0).
-	//
-	// Why 3:
-	// OSV caps a single /v1/querybatch response at 3,000 vulnerabilities total and 1,000 per query.
-	// Packing more than 3 paginated queries into one request hits the 3,000-item response cap,
-	// adding extra rounds and increasing per-request latency.
-	paginationBatchSize = 3
 )
 
 // Package represents an updated or newly added package to query in OSV.
@@ -91,6 +93,7 @@ type Client struct {
 	Endpoint       string
 	HTTPClient     *http.Client
 	BatchSize      int
+	MaxConcurrency int
 	MaxRetries     int
 	RetryBaseDelay time.Duration
 }
@@ -106,6 +109,7 @@ func NewClient(endpoint string) *Client {
 			Timeout: DefaultTimeout,
 		},
 		BatchSize:      DefaultBatchSize,
+		MaxConcurrency: DefaultMaxConcurrency,
 		MaxRetries:     defaultMaxRetries,
 		RetryBaseDelay: defaultRetryBaseDelay,
 	}
@@ -199,59 +203,108 @@ func (c *Client) QueryBatch(ctx context.Context, pkgs []Package) ([]PackageVulne
 		batchSize = MaxBatchSize
 	}
 
-	type pendingItem struct {
-		pkgIdx    int
-		pageToken string
+	maxConcurrency := c.MaxConcurrency
+	if maxConcurrency <= 0 {
+		maxConcurrency = DefaultMaxConcurrency
+	}
+
+	queryCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sem := make(chan struct{}, maxConcurrency)
+	postBatchWithLimit := func(queries []queryItem) ([]queryResult, error) {
+		if err := queryCtx.Err(); err != nil {
+			return nil, err
+		}
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-queryCtx.Done():
+			return nil, queryCtx.Err()
+		}
+		return c.postBatch(queryCtx, queries)
+	}
+
+	var firstErr error
+	var errOnce sync.Once
+	recordErr := func(err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			cancel()
+		})
 	}
 
 	collected := make([][]Vulnerability, len(pkgs))
-	pending := make([]pendingItem, len(pkgs))
-	for i := range pkgs {
-		pending[i] = pendingItem{pkgIdx: i}
-	}
+	nextTokens := make([]string, len(pkgs))
 
-	for round := 0; len(pending) > 0; round++ {
-		if round >= maxPaginationRounds {
-			return nil, fmt.Errorf("OSV pagination exceeded %d rounds", maxPaginationRounds)
-		}
-
-		roundBatchSize := batchSize
-		if round > 0 {
-			roundBatchSize = min(roundBatchSize, paginationBatchSize)
-		}
-
-		var nextPending []pendingItem
-		for start := 0; start < len(pending); start += roundBatchSize {
-			end := min(start+roundBatchSize, len(pending))
-			chunk := pending[start:end]
-
-			queries := make([]queryItem, len(chunk))
-			for i, item := range chunk {
-				p := pkgs[item.pkgIdx]
+	// Round 0: query initial chunks concurrently under the semaphore limit.
+	var wg sync.WaitGroup
+	for start := 0; start < len(pkgs); start += batchSize {
+		end := min(start+batchSize, len(pkgs))
+		wg.Go(func() {
+			queries := make([]queryItem, end-start)
+			for i := range queries {
+				p := pkgs[start+i]
 				queries[i] = queryItem{
-					Package:   packageItem{Name: p.Name},
-					Version:   p.Version,
-					PageToken: item.pageToken,
+					Package: packageItem{Name: p.Name},
+					Version: p.Version,
 				}
 			}
 
-			results, err := c.postBatch(ctx, queries)
+			results, err := postBatchWithLimit(queries)
 			if err != nil {
-				return nil, err
+				recordErr(err)
+				return
 			}
 
 			for i, r := range results {
-				idx := chunk[i].pkgIdx
+				idx := start + i
 				collected[idx] = append(collected[idx], r.Vulns...)
-				if r.NextPageToken != "" {
-					nextPending = append(nextPending, pendingItem{
-						pkgIdx:    idx,
-						pageToken: r.NextPageToken,
-					})
-				}
+				nextTokens[idx] = r.NextPageToken
 			}
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	// Follow-up pagination: query each remaining package independently (1 query per request).
+	//
+	// Why not batch multiple paginated queries together:
+	// OSV caps a /v1/querybatch response at 3,000 vulnerabilities total and 1,000 per query.
+	// Sharing a follow-up batch between heavy queries (such as before/after versions of linux)
+	// adds per-request latency and forces faster packages to wait on slower ones.
+	for idx, token := range nextTokens {
+		if token == "" {
+			continue
 		}
-		pending = nextPending
+		wg.Go(func() {
+			p := pkgs[idx]
+			for round := 1; token != ""; round++ {
+				if round >= maxPaginationRounds {
+					recordErr(fmt.Errorf("OSV pagination exceeded %d rounds", maxPaginationRounds))
+					return
+				}
+
+				results, err := postBatchWithLimit([]queryItem{{
+					Package:   packageItem{Name: p.Name},
+					Version:   p.Version,
+					PageToken: token,
+				}})
+				if err != nil {
+					recordErr(err)
+					return
+				}
+
+				collected[idx] = append(collected[idx], results[0].Vulns...)
+				token = results[0].NextPageToken
+			}
+		})
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
 	}
 
 	var affected []PackageVulnerabilities

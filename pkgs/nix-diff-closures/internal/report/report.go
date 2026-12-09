@@ -58,11 +58,12 @@ type TargetResult struct {
 
 // VulnerabilityResult contains newly introduced, resolved, and pre-existing vulnerabilities detected by OSV.
 type VulnerabilityResult struct {
-	Checked       bool
-	ScanError     string
-	NewVulns      []osv.PackageVulnerabilities
-	ResolvedVulns []osv.PackageVulnerabilities
-	ExistingVulns []osv.PackageVulnerabilities
+	Checked         bool
+	ScanError       string
+	SkippedPackages []string
+	NewVulns        []osv.PackageVulnerabilities
+	ResolvedVulns   []osv.PackageVulnerabilities
+	ExistingVulns   []osv.PackageVulnerabilities
 }
 
 // Report holds the formatted output and diff metadata.
@@ -208,13 +209,25 @@ func formatVulnerabilitiesText(vulns VulnerabilityResult, results []TargetResult
 		return "Vulnerability check was not enabled.\n"
 	}
 	if vulns.ScanError != "" {
-		return fmt.Sprintf("=== Vulnerability Scan Report ===\n\nERROR: Vulnerability scan failed: %s\n", vulns.ScanError)
+		var sb strings.Builder
+		sb.WriteString("=== Vulnerability Scan Report ===\n\n")
+		sb.WriteString(fmt.Sprintf("ERROR: Vulnerability scan failed: %s\n", vulns.ScanError))
+		if len(vulns.SkippedPackages) > 0 {
+			sb.WriteString(fmt.Sprintf("Skipped (ignore-vulnerability-packages): %d package(s) (%s)\n",
+				len(vulns.SkippedPackages), strings.Join(vulns.SkippedPackages, ", ")))
+		}
+		return sb.String()
 	}
 
 	var sb strings.Builder
 	sb.WriteString("=== Vulnerability Scan Report ===\n\n")
-	sb.WriteString(fmt.Sprintf("Summary (derivation graph, includes build-time dependencies):\n  - Newly introduced: %d package(s)\n  - Resolved: %d package(s)\n  - Pre-existing (remained): %d package(s)\n\n",
+	sb.WriteString(fmt.Sprintf("Summary (derivation graph, includes build-time dependencies):\n  - Newly introduced: %d package(s)\n  - Resolved: %d package(s)\n  - Pre-existing (remained): %d package(s)\n",
 		len(vulns.NewVulns), len(vulns.ResolvedVulns), len(vulns.ExistingVulns)))
+	if len(vulns.SkippedPackages) > 0 {
+		sb.WriteString(fmt.Sprintf("  - Skipped (ignore-vulnerability-packages): %d package(s) (%s)\n",
+			len(vulns.SkippedPackages), strings.Join(vulns.SkippedPackages, ", ")))
+	}
+	sb.WriteString("\n")
 
 	if len(vulns.NewVulns) > 0 {
 		sb.WriteString("=== Newly Introduced Vulnerabilities ===\n")
@@ -382,6 +395,14 @@ func formatVulnSummaryLine(vulns VulnerabilityResult) string {
 		len(vulns.NewVulns), len(vulns.ResolvedVulns), len(vulns.ExistingVulns))
 }
 
+func formatSkippedPackages(pkgs []string) string {
+	parts := make([]string, len(pkgs))
+	for i, name := range pkgs {
+		parts[i] = inlineCode(strings.ReplaceAll(name, "\n", " "))
+	}
+	return strings.Join(parts, ", ")
+}
+
 func buildCommentMarkdown(results []TargetResult, vulns VulnerabilityResult, isTruncated bool, fullDiffLen int, targetHeadSize int, meta workflowmeta.Metadata, headerText string, summarizeVulns bool) string {
 	var md strings.Builder
 	md.WriteString("### ❄️ Nix Store Diff (flake.lock update)\n")
@@ -418,11 +439,19 @@ func buildCommentMarkdown(results []TargetResult, vulns VulnerabilityResult, isT
 
 	artifactURL := fmt.Sprintf("%s#artifacts", meta.RunURL())
 	md.WriteString("> [!NOTE]\n")
+	hasNoteHeader := false
 	if vulns.Checked && vulns.ScanError == "" && len(vulns.NewVulns) == 0 {
 		md.WriteString("> **Vulnerability Scan**: No newly introduced vulnerabilities detected in updated closure.\n")
 		if len(vulns.ResolvedVulns) > 0 || len(vulns.ExistingVulns) > 0 {
 			md.WriteString(fmt.Sprintf("> %s\n", formatVulnSummaryLine(vulns)))
 		}
+		hasNoteHeader = true
+	}
+	if len(vulns.SkippedPackages) > 0 {
+		if hasNoteHeader {
+			md.WriteString(">\n")
+		}
+		md.WriteString(fmt.Sprintf("> **Vulnerability Scan (Skipped)**: %s (excluded by `ignore-vulnerability-packages`).\n", formatSkippedPackages(vulns.SkippedPackages)))
 	}
 	if isTruncated {
 		md.WriteString(">\n")
