@@ -15,7 +15,8 @@ jobs:
     uses: $/.github/workflows/reusable-bump-flake-lock.yml
     with:
       app-id: ${{ vars.SAMU_APP_ID }}
-      post-commit-lock-file: nix develop --command task selfup
-      post-commit-lock-file-title: 'Sync CI dependencies with nixpkgs'
+      fail-on-go-sum-change: true
+      post-commit-lock-file: nix develop --command sh -c 'task selfup && nix run "${WORKFLOWS_FLAKE_REF}#sync-go-version" -- .'
+      post-commit-lock-file-title: 'Sync CI dependencies and Go version with nixpkgs'
     secrets:
       APP_PRIVATE_KEY: ${{ secrets.SAMU_APP_PRIVATE_KEY }}
