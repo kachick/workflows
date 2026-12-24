@@ -11,7 +11,7 @@ flowchart TD
   Start["Scheduled / manual run (GitHub App token, persist-credentials: false)"]
   Switch["git switch -C <branch> and nix flake update --commit-lock-file"]
   PostCmd{"post-commit-lock-file set?"}
-  RunPost["Run post-command without GITHUB_TOKEN / GH_TOKEN"]
+  RunPost["Run post-command without GITHUB_TOKEN / GH_TOKEN (with WORKFLOWS_FLAKE_REF)"]
   CommitPost["If working tree changed: leakcheck (title + staged diff) and git commit"]
   CheckCommits{"Commits ahead of default branch?"}
   NoOp["Exit 0 (nothing to push)"]
@@ -22,14 +22,17 @@ flowchart TD
   Push["gh auth setup-git and git push --force"]
   CreatePR["gh pr create"]
   EditPR["gh pr edit --body"]
+  GoSumGate{"fail-on-go-sum-change and go.sum changed?"}
+  FailGoSum["Exit non-zero (PR stays open for review)"]
 
   Start --> Switch --> PostCmd
   PostCmd -->|"yes"| RunPost --> CommitPost --> CheckCommits
   PostCmd -->|"no"| CheckCommits
   CheckCommits -->|"no"| NoOp
   CheckCommits -->|"yes"| PayloadCheck --> ResolveBranch
-  ResolveBranch -->|"yes"| ReuseBranch --> Push --> EditPR
-  ResolveBranch -->|"no"| NewBranch --> Push --> CreatePR
+  ResolveBranch -->|"yes"| ReuseBranch --> Push --> EditPR --> GoSumGate
+  ResolveBranch -->|"no"| NewBranch --> Push --> CreatePR --> GoSumGate
+  GoSumGate -->|"yes"| FailGoSum
 ```
 
 ## Usage
@@ -53,9 +56,10 @@ jobs:
     uses: kachick/workflows/.github/workflows/reusable-bump-flake-lock.yml@main
     with:
       app-id: ${{ vars.APP_ID }}
-      # Optional: run custom package to update related files
-      post-commit-lock-file: nix run .#update-deps
-      post-commit-lock-file-title: 'Sync CI dependencies with nixpkgs'
+      # Optional: run custom package to update related files (WORKFLOWS_FLAKE_REF matches this workflow SHA)
+      fail-on-go-sum-change: true
+      post-commit-lock-file: nix develop --command nix run "${WORKFLOWS_FLAKE_REF}#sync-go-version" -- .
+      post-commit-lock-file-title: 'Sync Go version with flake.lock'
     secrets:
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
 ```

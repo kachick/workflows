@@ -296,6 +296,56 @@ func TestExecuteWorkflows(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("commits pushes and opens PR before failing on go.sum change", func(t *testing.T) {
+		runner := &fakeBumpRunner{
+			outputs: map[string]string{
+				"git rev-parse --abbrev-ref HEAD":                                     "main",
+				"git status --porcelain":                                              " M pkgs/resume/go.sum",
+				"git diff --cached":                                                   "diff --git a/pkgs/resume/go.sum b/pkgs/resume/go.sum",
+				"git diff --cached --name-only":                                       "pkgs/resume/go.mod\npkgs/resume/go.sum\n",
+				"git rev-list --count origin/main..":                                  "1",
+				"git diff origin/main..":                                              "diff",
+				"git log --format=%B origin/main..":                                   "msg",
+				"gh pr list --author @me --state open --limit 100 --json headRefName": `[]`,
+			},
+		}
+		cfg := &Config{
+			BranchName:        "bot-update-flake-lock",
+			PostCommand:       "sync-go",
+			PostCommitTitle:   "Sync Go version",
+			WorkflowsFlakeRef: "github:kachick/workflows/deadbeef",
+			FailOnGoSumChange: true,
+			PRTitle:           "Bump",
+		}
+		err := executeWithSuffix(context.Background(), cfg, runner, fakeLeakChecker{}, func() (string, error) {
+			return "a1b2c3", nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "go.sum") {
+			t.Fatalf("expected go.sum error after PR creation, got %v", err)
+		}
+		var pushed, created bool
+		for _, c := range runner.calls {
+			if strings.HasPrefix(c, "git push") {
+				pushed = true
+			}
+			if strings.HasPrefix(c, "gh pr create") {
+				created = true
+			}
+		}
+		if !pushed || !created {
+			t.Errorf("expected push (%v) and PR create (%v) before returning error; calls: %v", pushed, created, runner.calls)
+		}
+	})
+}
+
+func TestHasGoSumChange(t *testing.T) {
+	if !hasGoSumChange("go.mod\npkgs/resume/go.sum\n") {
+		t.Error("expected true for nested go.sum")
+	}
+	if hasGoSumChange("go.mod\ngo.work\npkgs/resume/go.sum.bak\n") {
+		t.Error("expected false when no go.sum file changed")
+	}
 }
 
 func TestParseFlakeInputs(t *testing.T) {

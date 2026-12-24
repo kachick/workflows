@@ -37,6 +37,11 @@ on:
         required: false
         type: string
         default: ''
+      fail-on-go-sum-change:
+        description: 'Commit and push go.sum changes from post-commit-lock-file, then fail the job so automerge stops for review'
+        required: false
+        type: boolean
+        default: false
     secrets:
       APP_PRIVATE_KEY:
         description: 'GitHub App private key'
@@ -89,6 +94,7 @@ jobs:
           FLAKE_INPUTS: ${{ inputs.flake-inputs }}
           POST_COMMAND: ${{ inputs.post-commit-lock-file }}
           POST_COMMIT_TITLE: ${{ inputs.post-commit-lock-file-title }}
+          FAIL_ON_GO_SUM_CHANGE: ${{ inputs.fail-on-go-sum-change }}
           PR_TITLE: ${{ inputs.pr-title }}
           PR_BODY: ${{ inputs.pr-body }}
         run: |
@@ -105,5 +111,7 @@ jobs:
             --flake-inputs="${FLAKE_INPUTS}" \
             --post-command="${POST_COMMAND}" \
             --post-commit-title="${POST_COMMIT_TITLE}" \
+            --workflows-flake-ref="${FLAKE_REF}" \
+            --fail-on-go-sum-change="${FAIL_ON_GO_SUM_CHANGE}" \
             --pr-title="${PR_TITLE}" \
             --pr-body="${PR_BODY}"

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"strconv"
 	"strings"
 
@@ -19,14 +20,16 @@ import (
 )
 
 type Config struct {
-	BranchName      string
-	FlakeInputs     []string
-	PostCommand     string
-	PostCommitTitle string
-	PRTitle         string
-	PRBody          string
-	GitUserName     string
-	GitUserEmail    string
+	BranchName        string
+	FlakeInputs       []string
+	PostCommand       string
+	PostCommitTitle   string
+	WorkflowsFlakeRef string
+	FailOnGoSumChange bool
+	PRTitle           string
+	PRBody            string
+	GitUserName       string
+	GitUserEmail      string
 }
 
 type commandRunner interface {
@@ -158,6 +161,8 @@ func parseConfig(args []string) (*Config, error) {
 	fs.StringVar(&flakeInputsRaw, "flake-inputs", "", "Space- or comma-separated flake inputs to update (empty updates all)")
 	fs.StringVar(&cfg.PostCommand, "post-command", "", "Command to run after updating flake.lock")
 	fs.StringVar(&cfg.PostCommitTitle, "post-commit-title", "", "Commit message for post-command changes")
+	fs.StringVar(&cfg.WorkflowsFlakeRef, "workflows-flake-ref", "", "Flake ref matching the running workflow revision (exported as WORKFLOWS_FLAKE_REF to post-command)")
+	fs.BoolVar(&cfg.FailOnGoSumChange, "fail-on-go-sum-change", false, "Commit and push go.sum changes from post-command, then exit with an error")
 	fs.StringVar(&cfg.PRTitle, "pr-title", "Bump flake.lock and related dependencies", "Title for the pull request")
 	fs.StringVar(&cfg.PRBody, "pr-body", "", "Additional body for the pull request")
 	fs.StringVar(&cfg.GitUserName, "git-user-name", "github-actions[bot]", "Git committer user name")
@@ -191,6 +196,20 @@ func parseConfig(args []string) (*Config, error) {
 	if !explicit["post-commit-title"] {
 		if env := os.Getenv("POST_COMMIT_TITLE"); env != "" {
 			cfg.PostCommitTitle = env
+		}
+	}
+	if !explicit["workflows-flake-ref"] {
+		if env := os.Getenv("WORKFLOWS_FLAKE_REF"); env != "" {
+			cfg.WorkflowsFlakeRef = env
+		}
+	}
+	if !explicit["fail-on-go-sum-change"] {
+		if env := strings.TrimSpace(os.Getenv("FAIL_ON_GO_SUM_CHANGE")); env != "" {
+			val, err := strconv.ParseBool(env)
+			if err != nil {
+				return nil, fmt.Errorf("invalid FAIL_ON_GO_SUM_CHANGE %q: %w", env, err)
+			}
+			cfg.FailOnGoSumChange = val
 		}
 	}
 	if !explicit["pr-title"] {
@@ -321,6 +340,16 @@ func execute(ctx context.Context, cfg *Config, runner commandRunner, checker lea
 	return executeWithSuffix(ctx, cfg, runner, checker, defaultRandomHex6)
 }
 
+func hasGoSumChange(namesOutput string) bool {
+	for line := range strings.SplitSeq(namesOutput, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && path.Base(trimmed) == "go.sum" {
+			return true
+		}
+	}
+	return false
+}
+
 func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker, randomSuffix func() (string, error)) error {
 	env := gitEnv(cfg)
 
@@ -336,9 +365,13 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 		return fmt.Errorf("failed to update flake.lock: %w", err)
 	}
 
+	goSumChanged := false
 	if cfg.PostCommand != "" {
 		// Avoid passing powerful GitHub tokens to external post-update commands.
-		postEnv := filterEnv(env, "GITHUB_TOKEN=", "GH_TOKEN=")
+		postEnv := filterEnv(env, "GITHUB_TOKEN=", "GH_TOKEN=", "WORKFLOWS_FLAKE_REF=")
+		if cfg.WorkflowsFlakeRef != "" {
+			postEnv = append(postEnv, "WORKFLOWS_FLAKE_REF="+cfg.WorkflowsFlakeRef)
+		}
 		if err := runner.Run(ctx, postEnv, "sh", "-c", cfg.PostCommand); err != nil {
 			return fmt.Errorf("failed to run post-command: %w", err)
 		}
@@ -364,6 +397,13 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 			}
 			if err := checker.Check(ctx, stagedDiff); err != nil {
 				return fmt.Errorf("pre-flight leak check failed for post-command staged diff: %w", err)
+			}
+			if cfg.FailOnGoSumChange {
+				changedNames, err := runner.Output(ctx, env, "git", "diff", "--cached", "--name-only")
+				if err != nil {
+					return fmt.Errorf("failed to list staged files for post-command changes: %w", err)
+				}
+				goSumChanged = hasGoSumChange(changedNames)
 			}
 			if err := runner.Run(ctx, env, "git", "commit", "--no-gpg-sign", "-m", title); err != nil {
 				return fmt.Errorf("failed to commit post-command changes: %w", err)
@@ -445,6 +485,10 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 		if err := runner.Run(ctx, env, "gh", editArgs...); err != nil {
 			return fmt.Errorf("failed to update PR description: %w", err)
 		}
+	}
+
+	if goSumChanged {
+		return errors.New("go.sum changed during post-command; review the pull request before merging")
 	}
 
 	return nil

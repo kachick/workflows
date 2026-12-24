@@ -77,6 +77,7 @@ flowchart LR
     nixdiff["pkgs/nix-diff-closures"]
     cachixpin["pkgs/cachixpin"]
     schedule["pkgs/recommend-schedule"]
+    syncgo["pkgs/sync-go-version"]
     wflint["cmd/workflowlint"]
   end
 
@@ -127,3 +128,4 @@ Each workflow package documents its own control flow and guardrails:
 - [cleanup-ghcr](../pkgs/cleanup-ghcr/README.md)
 - [minimize-pr-comments](../pkgs/minimize-pr-comments/README.md)
 - [nix-diff-closures](../pkgs/nix-diff-closures/README.md)
+- [sync-go-version](../pkgs/sync-go-version/README.md)
