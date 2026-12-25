@@ -110,6 +110,8 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
           permission-workflows: write
           # Required because repository labels (gh label create) belong to the Issues API in GitHub REST
           permission-issues: write
