@@ -351,6 +351,7 @@ func TestExecute(t *testing.T) {
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
 				HeadRefOID:        "sha101",
+				BaseRefName:       "main",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -360,6 +361,7 @@ func TestExecute(t *testing.T) {
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
 				HeadRefOID:        "sha102",
+				BaseRefName:       "main",
 				IsDraft:           true,
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
@@ -369,6 +371,7 @@ func TestExecute(t *testing.T) {
 				Title:             "Samuebot PR",
 				Author:            Author{Login: "app/samuebot"},
 				HeadRefOID:        "sha103",
+				BaseRefName:       "main",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -416,6 +419,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha201",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -425,6 +429,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha202",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -434,6 +439,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha203",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -443,6 +449,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha204",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1572,6 +1579,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha401",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1581,6 +1589,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha402",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1590,6 +1599,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha403",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1599,6 +1609,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
 			HeadRefOID:        "sha404",
+			BaseRefName:       "main",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1737,6 +1748,7 @@ func TestExecutePostsMergeComment(t *testing.T) {
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
 				HeadRefOID:        "sha501",
+				BaseRefName:       "main",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -1746,6 +1758,7 @@ func TestExecutePostsMergeComment(t *testing.T) {
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
 				HeadRefOID:        "sha502",
+				BaseRefName:       "main",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -1807,6 +1820,7 @@ func TestExecuteLabelsBlockedPR(t *testing.T) {
 				Title:             "Bump actions/checkout from 3.0.0 to 4.0.0", // Dependabot major -> blocked
 				Author:            Author{Login: "app/dependabot"},
 				HeadRefOID:        "sha601",
+				BaseRefName:       "main",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -2117,6 +2131,7 @@ func TestExecuteWritesStepSummary(t *testing.T) {
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
 				HeadRefOID:        "sha701",
+				BaseRefName:       "main",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -2325,6 +2340,7 @@ func TestExecuteRetriesUnknownMergeable(t *testing.T) {
 			Title:             "Bump foo from 1.0.0 to 1.1.0",
 			Author:            Author{Login: "app/dependabot"},
 			HeadRefOID:        "sha801",
+			BaseRefName:       "main",
 			IsDraft:           false,
 			Mergeable:         "UNKNOWN",
 			StatusCheckRollup: validChecks,
@@ -2434,6 +2450,7 @@ func TestExecuteLogGrouping(t *testing.T) {
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
 				HeadRefOID:        "sha901",
+				BaseRefName:       "main",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -2584,6 +2601,7 @@ func TestPlanAndApplyTwoPhase(t *testing.T) {
 					Body:              validRenovateBody,
 					Author:            Author{Login: "app/renovate"},
 					HeadRefOID:        "abc1234",
+					BaseRefName:       "main",
 					Mergeable:         "MERGEABLE",
 					StatusCheckRollup: validChecks,
 				},
@@ -2593,6 +2611,7 @@ func TestPlanAndApplyTwoPhase(t *testing.T) {
 					Body:              validRenovateBody,
 					Author:            Author{Login: "app/renovate"},
 					HeadRefOID:        "def5678",
+					BaseRefName:       "main",
 					Mergeable:         "MERGEABLE",
 					StatusCheckRollup: validChecks,
 				},
@@ -2601,6 +2620,7 @@ func TestPlanAndApplyTwoPhase(t *testing.T) {
 					Title:             "Bump foo from 1.0.0 to 2.0.0",
 					Author:            Author{Login: "app/dependabot"},
 					HeadRefOID:        "111aaaa",
+					BaseRefName:       "main",
 					Mergeable:         "MERGEABLE",
 					StatusCheckRollup: validChecks,
 				},
@@ -2610,6 +2630,7 @@ func TestPlanAndApplyTwoPhase(t *testing.T) {
 					Body:              validRenovateBody,
 					Author:            Author{Login: "app/renovate"},
 					HeadRefOID:        "222bbbb",
+					BaseRefName:       "main",
 					Mergeable:         "MERGEABLE",
 					StatusCheckRollup: validChecks,
 				},
@@ -2830,6 +2851,7 @@ func TestApplyActionTOCTOU(t *testing.T) {
 					Body:              validRenovateBody,
 					Author:            Author{Login: "app/renovate"},
 					HeadRefOID:        "sha301",
+					BaseRefName:       "main",
 					Mergeable:         "MERGEABLE",
 					StatusCheckRollup: validChecks,
 					Labels:            []Label{{Name: vetoLabelName}},
@@ -2837,12 +2859,13 @@ func TestApplyActionTOCTOU(t *testing.T) {
 			},
 		}
 		action := PlannedAction{
-			Kind:       ActionKindMerge,
-			Number:     301,
-			Title:      "Renovate PR",
-			Author:     "app/renovate",
-			HeadRefOID: "sha301",
-			Source:     SourceMerge,
+			Kind:        ActionKindMerge,
+			Number:      301,
+			Title:       "Renovate PR",
+			Author:      "app/renovate",
+			HeadRefOID:  "sha301",
+			BaseRefName: "main",
+			Source:      SourceMerge,
 		}
 		res := applyAction(context.Background(), cfg, runner, action, meta)
 		if res.Action != ActionSkipped || res.Source != SourceLabel {
@@ -2861,6 +2884,7 @@ func TestApplyActionTOCTOU(t *testing.T) {
 					Title:             "Copilot PR",
 					Author:            Author{Login: "app/copilot-swe-agent"},
 					HeadRefOID:        "sha302",
+					BaseRefName:       "main",
 					Mergeable:         "MERGEABLE",
 					StatusCheckRollup: validChecks,
 					LatestReviews: []Review{
@@ -2874,12 +2898,13 @@ func TestApplyActionTOCTOU(t *testing.T) {
 			},
 		}
 		action := PlannedAction{
-			Kind:       ActionKindMerge,
-			Number:     302,
-			Title:      "Copilot PR",
-			Author:     "app/copilot-swe-agent",
-			HeadRefOID: "sha302",
-			Source:     SourceMerge,
+			Kind:        ActionKindMerge,
+			Number:      302,
+			Title:       "Copilot PR",
+			Author:      "app/copilot-swe-agent",
+			HeadRefOID:  "sha302",
+			BaseRefName: "main",
+			Source:      SourceMerge,
 		}
 		res := applyAction(context.Background(), cfg, runner, action, meta)
 		if res.Action != ActionSkipped || res.Source != SourceReview {
@@ -2900,19 +2925,21 @@ func TestApplyActionTOCTOU(t *testing.T) {
 						Body:              validRenovateBody,
 						Author:            Author{Login: "app/renovate"},
 						HeadRefOID:        "new-sha",
+						BaseRefName:       "main",
 						Mergeable:         "MERGEABLE",
 						StatusCheckRollup: validChecks,
 					},
 				},
 			}
 			action := PlannedAction{
-				Kind:       kind,
-				Number:     303,
-				Title:      "Updated PR",
-				Author:     "app/renovate",
-				HeadRefOID: "old-sha",
-				Source:     SourceLLMVeto,
-				Reason:     "risk",
+				Kind:        kind,
+				Number:      303,
+				Title:       "Updated PR",
+				Author:      "app/renovate",
+				HeadRefOID:  "old-sha",
+				BaseRefName: "main",
+				Source:      SourceLLMVeto,
+				Reason:      "risk",
 			}
 			res := applyAction(context.Background(), cfg, runner, action, meta)
 			if res.Action != ActionSkipped {
@@ -2932,13 +2959,14 @@ func TestApplyActionTOCTOU(t *testing.T) {
 				},
 			}
 			action := PlannedAction{
-				Kind:       kind,
-				Number:     304,
-				Title:      "Unreachable PR",
-				Author:     "app/renovate",
-				HeadRefOID: "sha304",
-				Source:     SourceVersionBump,
-				Reason:     "major bump",
+				Kind:        kind,
+				Number:      304,
+				Title:       "Unreachable PR",
+				Author:      "app/renovate",
+				HeadRefOID:  "sha304",
+				BaseRefName: "main",
+				Source:      SourceVersionBump,
+				Reason:      "major bump",
 			}
 			res := applyAction(context.Background(), cfg, runner, action, meta)
 			if res.Action != ActionSkipped {
@@ -2950,5 +2978,75 @@ func TestApplyActionTOCTOU(t *testing.T) {
 					runner.mergedPRs, runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
 			}
 		})
+
+		t.Run(fmt.Sprintf("%s skips when baseRefName changed", kind), func(t *testing.T) {
+			runner := &mockRunner{
+				prs: []PullRequest{
+					{
+						Number:            305,
+						Title:             "Retargeted PR",
+						Body:              validRenovateBody,
+						Author:            Author{Login: "app/renovate"},
+						HeadRefOID:        "sha305",
+						BaseRefName:       "release",
+						Mergeable:         "MERGEABLE",
+						StatusCheckRollup: validChecks,
+					},
+				},
+			}
+			action := PlannedAction{
+				Kind:        kind,
+				Number:      305,
+				Title:       "Retargeted PR",
+				Author:      "app/renovate",
+				HeadRefOID:  "sha305",
+				BaseRefName: "main",
+				Source:      SourceMerge,
+				Reason:      "eligible",
+			}
+			res := applyAction(context.Background(), cfg, runner, action, meta)
+			if res.Action != ActionSkipped {
+				t.Fatalf("expected Skipped, got %+v", res)
+			}
+			if len(runner.mergedPRs) != 0 || len(runner.addedLabels) != 0 ||
+				len(runner.requestedChanges) != 0 || len(runner.requestedReviewers) != 0 {
+				t.Errorf("expected no writes on baseRefName mismatch, got merged=%v labels=%v reviews=%v reviewers=%v",
+					runner.mergedPRs, runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
+			}
+		})
 	}
+
+	t.Run("block skips when block condition no longer applies", func(t *testing.T) {
+		runner := &mockRunner{
+			prs: []PullRequest{
+				{
+					Number:            306,
+					Title:             "Bump foo from 1.0.0 to 1.1.0",
+					Author:            Author{Login: "app/dependabot"},
+					HeadRefOID:        "sha306",
+					BaseRefName:       "main",
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+			},
+		}
+		action := PlannedAction{
+			Kind:        ActionKindBlock,
+			Number:      306,
+			Title:       "Bump foo from 1.0.0 to 2.0.0",
+			Author:      "app/dependabot",
+			HeadRefOID:  "sha306",
+			BaseRefName: "main",
+			Source:      SourceVersionBump,
+			Reason:      "disallowed dependabot bump: major update (1.0.0 -> 2.0.0)",
+		}
+		res := applyAction(context.Background(), cfg, runner, action, meta)
+		if res.Action != ActionSkipped {
+			t.Fatalf("expected Skipped when block condition cleared, got %+v", res)
+		}
+		if len(runner.addedLabels) != 0 || len(runner.requestedChanges) != 0 || len(runner.requestedReviewers) != 0 {
+			t.Errorf("expected no label or review writes, got labels=%v reviews=%v reviewers=%v",
+				runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
+		}
+	})
 }

@@ -131,15 +131,16 @@ const (
 )
 
 type PlannedAction struct {
-	Kind       ActionKind       `json:"kind"`
-	Number     int              `json:"number"`
-	Title      string           `json:"title"`
-	Author     string           `json:"author"`
-	HeadRefOID string           `json:"headRefOid,omitempty"`
-	HasLabel   bool             `json:"hasLabel,omitempty"`
-	Source     PRSource         `json:"source"`
-	Reason     string           `json:"reason"`
-	Steps      []EvaluationStep `json:"steps,omitempty"`
+	Kind        ActionKind       `json:"kind"`
+	Number      int              `json:"number"`
+	Title       string           `json:"title"`
+	Author      string           `json:"author"`
+	HeadRefOID  string           `json:"headRefOid,omitempty"`
+	BaseRefName string           `json:"baseRefName,omitempty"`
+	HasLabel    bool             `json:"hasLabel,omitempty"`
+	Source      PRSource         `json:"source"`
+	Reason      string           `json:"reason"`
+	Steps       []EvaluationStep `json:"steps,omitempty"`
 }
 
 type ExecutionPlan struct {
@@ -2095,15 +2096,16 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 					})
 				} else {
 					plan.Actions = append(plan.Actions, PlannedAction{
-						Kind:       ActionKindBlock,
-						Number:     pr.Number,
-						Title:      pr.Title,
-						Author:     pr.Author.Login,
-						HeadRefOID: pr.HeadRefOID,
-						HasLabel:   false,
-						Source:     res.Source,
-						Reason:     res.Reason,
-						Steps:      completeSkippedSteps(res.Steps, cfg),
+						Kind:        ActionKindBlock,
+						Number:      pr.Number,
+						Title:       pr.Title,
+						Author:      pr.Author.Login,
+						HeadRefOID:  pr.HeadRefOID,
+						BaseRefName: pr.BaseRefName,
+						HasLabel:    false,
+						Source:      res.Source,
+						Reason:      res.Reason,
+						Steps:       completeSkippedSteps(res.Steps, cfg),
 					})
 				}
 			} else {
@@ -2181,15 +2183,16 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 							Details: reason,
 						})
 						plan.Actions = append(plan.Actions, PlannedAction{
-							Kind:       ActionKindVeto,
-							Number:     pr.Number,
-							Title:      pr.Title,
-							Author:     pr.Author.Login,
-							HeadRefOID: pr.HeadRefOID,
-							HasLabel:   false,
-							Source:     SourceVulnerability,
-							Reason:     reason,
-							Steps:      completeSkippedSteps(vetoSteps, cfg),
+							Kind:        ActionKindVeto,
+							Number:      pr.Number,
+							Title:       pr.Title,
+							Author:      pr.Author.Login,
+							HeadRefOID:  pr.HeadRefOID,
+							BaseRefName: pr.BaseRefName,
+							HasLabel:    false,
+							Source:      SourceVulnerability,
+							Reason:      reason,
+							Steps:       completeSkippedSteps(vetoSteps, cfg),
 						})
 					}
 					return
@@ -2259,15 +2262,16 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 							Details: reason,
 						})
 						plan.Actions = append(plan.Actions, PlannedAction{
-							Kind:       ActionKindVeto,
-							Number:     pr.Number,
-							Title:      pr.Title,
-							Author:     pr.Author.Login,
-							HeadRefOID: pr.HeadRefOID,
-							HasLabel:   false,
-							Source:     SourceLLMVeto,
-							Reason:     reason,
-							Steps:      completeSkippedSteps(vetoSteps, cfg),
+							Kind:        ActionKindVeto,
+							Number:      pr.Number,
+							Title:       pr.Title,
+							Author:      pr.Author.Login,
+							HeadRefOID:  pr.HeadRefOID,
+							BaseRefName: pr.BaseRefName,
+							HasLabel:    false,
+							Source:      SourceLLMVeto,
+							Reason:      reason,
+							Steps:       completeSkippedSteps(vetoSteps, cfg),
 						})
 					}
 					return
@@ -2282,14 +2286,15 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 			}
 
 			plan.Actions = append(plan.Actions, PlannedAction{
-				Kind:       ActionKindMerge,
-				Number:     pr.Number,
-				Title:      pr.Title,
-				Author:     pr.Author.Login,
-				HeadRefOID: pr.HeadRefOID,
-				Source:     SourceMerge,
-				Reason:     "eligible for merge",
-				Steps:      prSteps,
+				Kind:        ActionKindMerge,
+				Number:      pr.Number,
+				Title:       pr.Title,
+				Author:      pr.Author.Login,
+				HeadRefOID:  pr.HeadRefOID,
+				BaseRefName: pr.BaseRefName,
+				Source:      SourceMerge,
+				Reason:      "eligible for merge",
+				Steps:       prSteps,
 			})
 		}()
 	}
@@ -2310,26 +2315,29 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 		}
 	}
 
-	if strings.TrimSpace(action.HeadRefOID) == "" {
+	if strings.TrimSpace(action.HeadRefOID) == "" || strings.TrimSpace(action.BaseRefName) == "" {
 		return PRSummaryResult{
 			Number: action.Number,
 			Title:  action.Title,
 			Author: action.Author,
 			Action: ActionSkipped,
 			Source: action.Source,
-			Reason: "planned head changed or could not be verified; retry on next poll",
+			Reason: "planned head or base branch changed or could not be verified; retry on next poll",
 		}
 	}
 
 	latestPR, err := runner.FetchPR(ctx, action.Number)
-	if err != nil || latestPR == nil || latestPR.HeadRefOID != action.HeadRefOID {
+	if err != nil || latestPR == nil || latestPR.HeadRefOID != action.HeadRefOID || latestPR.BaseRefName != action.BaseRefName {
 		if err != nil {
 			fmt.Printf("Warning: failed to re-fetch PR #%d before apply (%v). Skipping for next poll.\n", action.Number, err)
 		} else if latestPR == nil {
 			fmt.Printf("Warning: re-fetch returned empty PR #%d before apply. Skipping for next poll.\n", action.Number)
-		} else {
+		} else if latestPR.HeadRefOID != action.HeadRefOID {
 			fmt.Printf("PR #%d (%s): head changed between plan (%s) and apply (%s). Skipping for next poll.\n",
 				action.Number, action.Title, action.HeadRefOID, latestPR.HeadRefOID)
+		} else {
+			fmt.Printf("PR #%d (%s): base branch changed between plan (%s) and apply (%s). Skipping for next poll.\n",
+				action.Number, action.Title, action.BaseRefName, latestPR.BaseRefName)
 		}
 		return PRSummaryResult{
 			Number: action.Number,
@@ -2337,7 +2345,7 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 			Author: action.Author,
 			Action: ActionSkipped,
 			Source: action.Source,
-			Reason: "planned head changed or could not be verified; retry on next poll",
+			Reason: "planned head or base branch changed or could not be verified; retry on next poll",
 		}
 	}
 
@@ -2394,6 +2402,19 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 		}
 
 	case ActionKindBlock:
+		res := checkEligibility(*latestPR, cfg.AllowedBots, cfg.Reviewer, meta)
+		if !res.Blocked {
+			fmt.Printf("PR #%d (%s): block condition no longer applies before apply (%s). Skipping for next poll.\n",
+				action.Number, action.Title, res.Reason)
+			return PRSummaryResult{
+				Number: action.Number,
+				Title:  action.Title,
+				Author: action.Author,
+				Action: ActionSkipped,
+				Source: res.Source,
+				Reason: "block condition no longer applies; retry on next poll",
+			}
+		}
 		if !action.HasLabel && !hasLabel(*latestPR, blockedLabelName) {
 			if err := runner.EnsureLabel(ctx, blockedLabelName, blockedLabelDescription, blockedLabelColor); err != nil {
 				fmt.Printf("Warning: failed to ensure label %q: %v\n", blockedLabelName, err)
