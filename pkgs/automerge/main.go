@@ -409,13 +409,14 @@ func parseConfig(args []string) (*Config, error) {
 			cfg.GeminiModel = env
 		}
 	}
+	// Use LookupEnv so env-only callers can explicitly set "" to omit the field from the request JSON.
 	if !explicit["gemini-thinking-level"] {
-		if env := os.Getenv("GEMINI_THINKING_LEVEL"); env != "" {
+		if env, ok := os.LookupEnv("GEMINI_THINKING_LEVEL"); ok {
 			cfg.GeminiThinkingLevel = env
 		}
 	}
 	if !explicit["gemini-service-tier"] {
-		if env := os.Getenv("GEMINI_SERVICE_TIER"); env != "" {
+		if env, ok := os.LookupEnv("GEMINI_SERVICE_TIER"); ok {
 			cfg.GeminiServiceTier = env
 		}
 	}

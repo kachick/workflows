@@ -173,6 +173,22 @@ func TestParseConfigEnvFallback(t *testing.T) {
 	if cfg.Reviewer != "env-reviewer" {
 		t.Errorf("expected reviewer from env, got %q", cfg.Reviewer)
 	}
+
+	t.Run("explicit empty env vars override defaults", func(t *testing.T) {
+		t.Setenv("GEMINI_THINKING_LEVEL", "")
+		t.Setenv("GEMINI_SERVICE_TIER", "")
+
+		cfg, err := parseConfig([]string{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.GeminiThinkingLevel != "" {
+			t.Errorf("expected empty gemini-thinking-level from env, got %q", cfg.GeminiThinkingLevel)
+		}
+		if cfg.GeminiServiceTier != "" {
+			t.Errorf("expected empty gemini-service-tier from env, got %q", cfg.GeminiServiceTier)
+		}
+	})
 }
 
 func TestParseAllowedBots(t *testing.T) {
