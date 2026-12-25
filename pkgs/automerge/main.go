@@ -116,11 +116,44 @@ type EligibilityResult struct {
 	Steps    []EvaluationStep
 }
 
+const (
+	ModeAll   = "all"
+	ModePlan  = "plan"
+	ModeApply = "apply"
+)
+
+type ActionKind string
+
+const (
+	ActionKindMerge ActionKind = "merge"
+	ActionKindBlock ActionKind = "block"
+	ActionKindVeto  ActionKind = "veto"
+)
+
+type PlannedAction struct {
+	Kind        ActionKind       `json:"kind"`
+	Number      int              `json:"number"`
+	Title       string           `json:"title"`
+	Author      string           `json:"author"`
+	HeadRefOID  string           `json:"headRefOid,omitempty"`
+	BaseRefName string           `json:"baseRefName,omitempty"`
+	HasLabel    bool             `json:"hasLabel,omitempty"`
+	Source      PRSource         `json:"source"`
+	Reason      string           `json:"reason"`
+	Steps       []EvaluationStep `json:"steps,omitempty"`
+}
+
+type ExecutionPlan struct {
+	Results []PRSummaryResult `json:"results"`
+	Actions []PlannedAction   `json:"actions"`
+}
+
 type PullRequest struct {
 	Number            int               `json:"number"`
 	Title             string            `json:"title"`
 	Body              string            `json:"body"`
 	Author            Author            `json:"author"`
+	HeadRefOID        string            `json:"headRefOid"`
 	IsDraft           bool              `json:"isDraft"`
 	Mergeable         string            `json:"mergeable"`
 	StatusCheckRollup []StatusCheckItem `json:"statusCheckRollup"`
@@ -156,6 +189,8 @@ type StatusCheckItem struct {
 }
 
 type Config struct {
+	Mode         string
+	PlanFile     string
 	AllowedBots  []string
 	MergeMethod  string
 	LLMVeto      bool
@@ -171,7 +206,7 @@ type CommandRunner interface {
 	FetchPRDiff(ctx context.Context, number int) (string, error)
 	EnsureLabel(ctx context.Context, name, description, color string) error
 	AddLabelToPR(ctx context.Context, number int, label string) error
-	MergePR(ctx context.Context, number int, method string) error
+	MergePR(ctx context.Context, number int, method string, headRefOID string) error
 	CommentPR(ctx context.Context, number int, body string) (string, error)
 	RequestChangesPR(ctx context.Context, number int, body string) error
 	RequestReviewer(ctx context.Context, number int, reviewer string) error
@@ -183,7 +218,7 @@ func (r *DefaultCommandRunner) FetchOpenPRs(ctx context.Context) ([]PullRequest,
 	cmd := exec.CommandContext(ctx, "gh", "pr", "list",
 		"--state", "open",
 		"--limit", "100",
-		"--json", "number,title,body,author,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
+		"--json", "number,title,body,author,headRefOid,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
 	)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -203,7 +238,7 @@ func (r *DefaultCommandRunner) FetchOpenPRs(ctx context.Context) ([]PullRequest,
 
 func (r *DefaultCommandRunner) FetchPR(ctx context.Context, number int) (*PullRequest, error) {
 	cmd := exec.CommandContext(ctx, "gh", "pr", "view", strconv.Itoa(number),
-		"--json", "number,title,body,author,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
+		"--json", "number,title,body,author,headRefOid,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
 	)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -254,10 +289,14 @@ func (r *DefaultCommandRunner) AddLabelToPR(ctx context.Context, number int, lab
 	return cmd.Run()
 }
 
-func (r *DefaultCommandRunner) MergePR(ctx context.Context, number int, method string) error {
+func (r *DefaultCommandRunner) MergePR(ctx context.Context, number int, method string, headRefOID string) error {
+	if strings.TrimSpace(headRefOID) == "" {
+		return fmt.Errorf("refusing to merge PR #%d without headRefOid", number)
+	}
 	cmd := exec.CommandContext(ctx, "gh", "pr", "merge",
 		"--"+method,
 		"--delete-branch",
+		"--match-head-commit", headRefOID,
 		strconv.Itoa(number),
 	)
 	cmd.Stdout = os.Stdout
@@ -322,6 +361,8 @@ func parseConfig(args []string) (*Config, error) {
 	var allowedBotsRaw string
 	cfg := &Config{}
 
+	fs.StringVar(&cfg.Mode, "mode", ModeAll, "Execution mode (all, plan, or apply)")
+	fs.StringVar(&cfg.PlanFile, "plan-file", "", "Path to JSON plan file for plan/apply modes")
 	fs.StringVar(&allowedBotsRaw, "allowed-bots", "", "Comma-separated list of allowed bot logins")
 	fs.StringVar(&cfg.MergeMethod, "merge-method", "squash", "Merge method (squash, merge, or rebase)")
 	fs.BoolVar(&cfg.LLMVeto, "llm-veto", false, "Enable LLM veto review before merging")
@@ -377,6 +418,14 @@ func parseConfig(args []string) (*Config, error) {
 		if env := os.Getenv("REVIEWER"); env != "" {
 			cfg.Reviewer = env
 		}
+	}
+
+	validModes := map[string]bool{ModeAll: true, ModePlan: true, ModeApply: true}
+	if !validModes[cfg.Mode] {
+		return nil, fmt.Errorf("invalid mode: %q (must be all, plan, or apply)", cfg.Mode)
+	}
+	if (cfg.Mode == ModePlan || cfg.Mode == ModeApply) && strings.TrimSpace(cfg.PlanFile) == "" {
+		return nil, fmt.Errorf("--plan-file is required when --mode=%s", cfg.Mode)
 	}
 
 	validMethods := map[string]bool{"squash": true, "merge": true, "rebase": true}
@@ -1959,26 +2008,60 @@ func postCommentSafe(ctx context.Context, runner CommandRunner, number int, body
 	return commentURL
 }
 
-func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LLMReviewer, vulnScanner VulnerabilityScanner, meta workflowmeta.Metadata) error {
+func writeStepSummary(results []PRSummaryResult, meta workflowmeta.Metadata) {
+	stepSummaryFile := os.Getenv("GITHUB_STEP_SUMMARY")
+	if stepSummaryFile != "" && len(results) > 0 {
+		summaryText := buildStepSummary(results, meta)
+		if err := appendFile(stepSummaryFile, summaryText); err != nil {
+			fmt.Printf("Warning: failed to write step summary: %v\n", err)
+		}
+	}
+}
+
+func writeGitHubOutput(key, value string) error {
+	outputFile := os.Getenv("GITHUB_OUTPUT")
+	if outputFile == "" {
+		return nil
+	}
+	return appendFile(outputFile, fmt.Sprintf("%s=%s\n", key, value))
+}
+
+func writePlanFile(path string, plan *ExecutionPlan) error {
+	if plan == nil {
+		plan = &ExecutionPlan{}
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return fmt.Errorf("failed to marshal execution plan: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("failed to write plan file %q: %w", path, err)
+	}
+	return nil
+}
+
+func readPlanFile(path string) (*ExecutionPlan, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read plan file %q: %w", path, err)
+	}
+	var plan ExecutionPlan
+	if err := json.Unmarshal(data, &plan, json.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("failed to parse plan file %q: %w", path, err)
+	}
+	return &plan, nil
+}
+
+func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LLMReviewer, vulnScanner VulnerabilityScanner, meta workflowmeta.Metadata) (*ExecutionPlan, error) {
 	prs, err := runner.FetchOpenPRs(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	var summaries []PRSummaryResult
-	defer func() {
-		stepSummaryFile := os.Getenv("GITHUB_STEP_SUMMARY")
-		if stepSummaryFile != "" && len(prs) > 0 {
-			summaryText := buildStepSummary(summaries, meta)
-			if err := appendFile(stepSummaryFile, summaryText); err != nil {
-				fmt.Printf("Warning: failed to write step summary: %v\n", err)
-			}
-		}
-	}()
-
+	plan := &ExecutionPlan{}
 	if len(prs) == 0 {
 		fmt.Println("No open pull requests found.")
-		return nil
+		return plan, nil
 	}
 
 	var eligible []struct {
@@ -2002,36 +2085,31 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 				// Why not label transient skips (CI pending/failure, conflicts):
 				// Transient skips usually resolve with subsequent pushes or CI retries.
 				// Label only policy blocks (e.g. major bumps) so humans can filter PRs that need review.
-				if !hasLabel(pr, blockedLabelName) {
-					if err := runner.EnsureLabel(ctx, blockedLabelName, blockedLabelDescription, blockedLabelColor); err != nil {
-						fmt.Printf("Warning: failed to ensure label %q: %v\n", blockedLabelName, err)
-					}
-					if err := runner.AddLabelToPR(ctx, pr.Number, blockedLabelName); err != nil {
-						fmt.Printf("Warning: failed to add label %q to PR #%d: %v\n", blockedLabelName, pr.Number, err)
-					}
-					if cfg.Reviewer != "" {
-						if err := runner.RequestReviewer(ctx, pr.Number, cfg.Reviewer); err != nil {
-							fmt.Printf("Warning: failed to request reviewer %q for PR #%d: %v\n", cfg.Reviewer, pr.Number, err)
-						}
-					}
-					// Why not runner.CommentPR:
-					// Requesting changes posts a review with the explanation while changing the pull request review state.
-					// Posting both an issue comment and a review would create duplicate notifications and clutter the timeline.
-					fullSteps := completeSkippedSteps(res.Steps, cfg)
-					reviewBody := fmt.Sprintf("Automerge was skipped because %s. Marking with `%s` for manual review.\n\nThis review may block merging if the repository requires review approvals. If you still want to merge this pull request, please dismiss this review.\n\n%s\n%s",
-						res.Reason, blockedLabelName, formatEvaluationSteps(fullSteps), meta.ProvenanceText("Inspected"))
-					postRequestChangesSafe(ctx, runner, pr.Number, reviewBody)
+				if hasLabel(pr, blockedLabelName) {
+					plan.Results = append(plan.Results, PRSummaryResult{
+						Number: pr.Number,
+						Title:  pr.Title,
+						Author: pr.Author.Login,
+						Action: ActionBlocked,
+						Source: res.Source,
+						Reason: res.Reason,
+					})
+				} else {
+					plan.Actions = append(plan.Actions, PlannedAction{
+						Kind:        ActionKindBlock,
+						Number:      pr.Number,
+						Title:       pr.Title,
+						Author:      pr.Author.Login,
+						HeadRefOID:  pr.HeadRefOID,
+						BaseRefName: pr.BaseRefName,
+						HasLabel:    false,
+						Source:      res.Source,
+						Reason:      res.Reason,
+						Steps:       completeSkippedSteps(res.Steps, cfg),
+					})
 				}
-				summaries = append(summaries, PRSummaryResult{
-					Number: pr.Number,
-					Title:  pr.Title,
-					Author: pr.Author.Login,
-					Action: ActionBlocked,
-					Source: res.Source,
-					Reason: res.Reason,
-				})
 			} else {
-				summaries = append(summaries, PRSummaryResult{
+				plan.Results = append(plan.Results, PRSummaryResult{
 					Number: pr.Number,
 					Title:  pr.Title,
 					Author: pr.Author.Login,
@@ -2045,7 +2123,7 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 
 	if len(eligible) == 0 {
 		fmt.Println("No eligible bot PR found for merge.")
-		return nil
+		return plan, nil
 	}
 
 	for _, item := range eligible {
@@ -2060,7 +2138,7 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 			diff, err := runner.FetchPRDiff(ctx, pr.Number)
 			if err != nil {
 				fmt.Printf("Warning: failed to fetch diff for PR #%d (%v). Skipping merge for next run.\n", pr.Number, err)
-				summaries = append(summaries, PRSummaryResult{
+				plan.Results = append(plan.Results, PRSummaryResult{
 					Number: pr.Number,
 					Title:  pr.Title,
 					Author: pr.Author.Login,
@@ -2076,7 +2154,7 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 				veto, skipped, reason, err := vulnScanner.ScanPR(ctx, pr, diff)
 				if err != nil {
 					fmt.Printf("Warning: vulnerability scan failed for PR #%d (%v). Skipping merge for next run.\n", pr.Number, err)
-					summaries = append(summaries, PRSummaryResult{
+					plan.Results = append(plan.Results, PRSummaryResult{
 						Number: pr.Number,
 						Title:  pr.Title,
 						Author: pr.Author.Login,
@@ -2089,39 +2167,34 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 
 				if veto {
 					fmt.Printf("PR #%d (%s): VETOED by vulnerability scan: %s. Marking with %q label and skipping merge.\n", pr.Number, pr.Title, reason, vetoLabelName)
-					if !hasLabel(pr, vetoLabelName) {
-						if err := runner.EnsureLabel(ctx, vetoLabelName, vetoLabelDescription, vetoLabelColor); err != nil {
-							fmt.Printf("Warning: failed to ensure label %q: %v\n", vetoLabelName, err)
-						}
-						if err := runner.AddLabelToPR(ctx, pr.Number, vetoLabelName); err != nil {
-							fmt.Printf("Warning: failed to add label %q to PR #%d: %v\n", vetoLabelName, pr.Number, err)
-						}
-						if cfg.Reviewer != "" {
-							if err := runner.RequestReviewer(ctx, pr.Number, cfg.Reviewer); err != nil {
-								fmt.Printf("Warning: failed to request reviewer %q for PR #%d: %v\n", cfg.Reviewer, pr.Number, err)
-							}
-						}
+					if hasLabel(pr, vetoLabelName) {
+						plan.Results = append(plan.Results, PRSummaryResult{
+							Number: pr.Number,
+							Title:  pr.Title,
+							Author: pr.Author.Login,
+							Action: ActionVetoed,
+							Source: SourceVulnerability,
+							Reason: fmt.Sprintf("vulnerability scan: %s", reason),
+						})
+					} else {
 						vetoSteps := append(prSteps, EvaluationStep{
 							Name:    "Vulnerability scan (OSV-Scanner)",
 							Status:  StepFailed,
 							Details: reason,
 						})
-						fullSteps := completeSkippedSteps(vetoSteps, cfg)
-						// Why not runner.CommentPR:
-						// Requesting changes posts a review with the explanation while changing the pull request review state.
-						// Posting both an issue comment and a review would create duplicate notifications and clutter the timeline.
-						reviewBody := fmt.Sprintf("Automerge was vetoed by vulnerability scan: %s. Marking with `%s`.\n\nAs long as this label is attached, automerge will skip this pull request. Remove the label to run automerge again after resolving the vulnerability or pushing new commits.\n\nThis review may block merging if the repository requires review approvals. If you still want to merge this pull request, please dismiss this review.\n\n%s\n%s",
-							reason, vetoLabelName, formatEvaluationSteps(fullSteps), meta.ProvenanceText("Inspected"))
-						postRequestChangesSafe(ctx, runner, pr.Number, reviewBody)
+						plan.Actions = append(plan.Actions, PlannedAction{
+							Kind:        ActionKindVeto,
+							Number:      pr.Number,
+							Title:       pr.Title,
+							Author:      pr.Author.Login,
+							HeadRefOID:  pr.HeadRefOID,
+							BaseRefName: pr.BaseRefName,
+							HasLabel:    false,
+							Source:      SourceVulnerability,
+							Reason:      reason,
+							Steps:       completeSkippedSteps(vetoSteps, cfg),
+						})
 					}
-					summaries = append(summaries, PRSummaryResult{
-						Number: pr.Number,
-						Title:  pr.Title,
-						Author: pr.Author.Login,
-						Action: ActionVetoed,
-						Source: SourceVulnerability,
-						Reason: fmt.Sprintf("vulnerability scan: %s", reason),
-					})
 					return
 				}
 
@@ -2145,7 +2218,7 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 			if cfg.LLMVeto {
 				if cfg.GeminiAPIKey == "" {
 					fmt.Printf("Warning: llm-veto is enabled, but GEMINI_API_KEY is not set. Skipping merge for PR #%d to avoid unreviewed merges.\n", pr.Number)
-					summaries = append(summaries, PRSummaryResult{
+					plan.Results = append(plan.Results, PRSummaryResult{
 						Number: pr.Number,
 						Title:  pr.Title,
 						Author: pr.Author.Login,
@@ -2160,7 +2233,7 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 				veto, reason, err := reviewer.ReviewPR(ctx, pr, diff)
 				if err != nil {
 					fmt.Printf("Warning: LLM veto failed for PR #%d (%v). Skipping merge for next run.\n", pr.Number, err)
-					summaries = append(summaries, PRSummaryResult{
+					plan.Results = append(plan.Results, PRSummaryResult{
 						Number: pr.Number,
 						Title:  pr.Title,
 						Author: pr.Author.Login,
@@ -2173,39 +2246,34 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 
 				if veto {
 					fmt.Printf("PR #%d (%s): VETOED by LLM veto: %s. Marking with %q label and skipping merge.\n", pr.Number, pr.Title, reason, vetoLabelName)
-					if !hasLabel(pr, vetoLabelName) {
-						if err := runner.EnsureLabel(ctx, vetoLabelName, vetoLabelDescription, vetoLabelColor); err != nil {
-							fmt.Printf("Warning: failed to ensure label %q: %v\n", vetoLabelName, err)
-						}
-						if err := runner.AddLabelToPR(ctx, pr.Number, vetoLabelName); err != nil {
-							fmt.Printf("Warning: failed to add label %q to PR #%d: %v\n", vetoLabelName, pr.Number, err)
-						}
-						if cfg.Reviewer != "" {
-							if err := runner.RequestReviewer(ctx, pr.Number, cfg.Reviewer); err != nil {
-								fmt.Printf("Warning: failed to request reviewer %q for PR #%d: %v\n", cfg.Reviewer, pr.Number, err)
-							}
-						}
+					if hasLabel(pr, vetoLabelName) {
+						plan.Results = append(plan.Results, PRSummaryResult{
+							Number: pr.Number,
+							Title:  pr.Title,
+							Author: pr.Author.Login,
+							Action: ActionVetoed,
+							Source: SourceLLMVeto,
+							Reason: fmt.Sprintf("LLM veto: %s", reason),
+						})
+					} else {
 						vetoSteps := append(prSteps, EvaluationStep{
 							Name:    "LLM veto",
 							Status:  StepFailed,
 							Details: reason,
 						})
-						fullSteps := completeSkippedSteps(vetoSteps, cfg)
-						// Why not runner.CommentPR:
-						// Requesting changes posts a review with the explanation while changing the pull request review state.
-						// Posting both an issue comment and a review would create duplicate notifications and clutter the timeline.
-						reviewBody := fmt.Sprintf("Automerge was vetoed by LLM veto: %s. Marking with `%s`.\n\nAs long as this label is attached, automerge will skip this pull request. Remove the label to run automerge again after updating the review bot or pushing new commits.\n\nThis review may block merging if the repository requires review approvals. If you still want to merge this pull request, please dismiss this review.\n\n%s\n%s",
-							reason, vetoLabelName, formatEvaluationSteps(fullSteps), meta.ProvenanceText("Inspected"))
-						postRequestChangesSafe(ctx, runner, pr.Number, reviewBody)
+						plan.Actions = append(plan.Actions, PlannedAction{
+							Kind:        ActionKindVeto,
+							Number:      pr.Number,
+							Title:       pr.Title,
+							Author:      pr.Author.Login,
+							HeadRefOID:  pr.HeadRefOID,
+							BaseRefName: pr.BaseRefName,
+							HasLabel:    false,
+							Source:      SourceLLMVeto,
+							Reason:      reason,
+							Steps:       completeSkippedSteps(vetoSteps, cfg),
+						})
 					}
-					summaries = append(summaries, PRSummaryResult{
-						Number: pr.Number,
-						Title:  pr.Title,
-						Author: pr.Author.Login,
-						Action: ActionVetoed,
-						Source: SourceLLMVeto,
-						Reason: fmt.Sprintf("LLM veto: %s", reason),
-					})
 					return
 				}
 
@@ -2217,42 +2285,230 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 				})
 			}
 
-			fmt.Printf("Attempting to merge PR #%d (%s)...\n", pr.Number, pr.Title)
-			if err := runner.MergePR(ctx, pr.Number, cfg.MergeMethod); err != nil {
-				fmt.Printf("Failed to merge PR #%d (possibly conflicting with a prior merge). Skipping for next run: %v\n", pr.Number, err)
-				summaries = append(summaries, PRSummaryResult{
-					Number: pr.Number,
-					Title:  pr.Title,
-					Author: pr.Author.Login,
-					Action: ActionSkipped,
-					Source: SourceMerge,
-					Reason: fmt.Sprintf("merge failed: %s", summarizeError(err)),
-				})
-			} else {
-				fmt.Printf("Successfully merged PR #%d.\n", pr.Number)
-				prSteps = append(prSteps, EvaluationStep{
-					Name:    "Merge PR",
-					Status:  StepPassed,
-					Details: cfg.MergeMethod,
-				})
-				// Post comment after successful merge rather than before, because without merge queues,
-				// a merge attempt can fail due to race conditions or conflicts.
-				commentBody := fmt.Sprintf("Merged automatically.\n\n%s\n%s",
-					formatEvaluationSteps(prSteps), meta.ProvenanceText("Merged automatically"))
-				commentURL := postCommentSafe(ctx, runner, pr.Number, commentBody)
-				summaries = append(summaries, PRSummaryResult{
-					Number:     pr.Number,
-					Title:      pr.Title,
-					Author:     pr.Author.Login,
-					Action:     ActionMerged,
-					Source:     SourceMerge,
-					Reason:     "merged successfully",
-					CommentURL: commentURL,
-				})
-			}
+			plan.Actions = append(plan.Actions, PlannedAction{
+				Kind:        ActionKindMerge,
+				Number:      pr.Number,
+				Title:       pr.Title,
+				Author:      pr.Author.Login,
+				HeadRefOID:  pr.HeadRefOID,
+				BaseRefName: pr.BaseRefName,
+				Source:      SourceMerge,
+				Reason:      "eligible for merge",
+				Steps:       prSteps,
+			})
 		}()
 	}
 
+	return plan, nil
+}
+
+func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action PlannedAction, meta workflowmeta.Metadata) PRSummaryResult {
+	if action.Kind != ActionKindMerge && action.Kind != ActionKindBlock && action.Kind != ActionKindVeto {
+		fmt.Printf("Warning: skipping unknown planned action kind %q for PR #%d\n", action.Kind, action.Number)
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionSkipped,
+			Source: action.Source,
+			Reason: fmt.Sprintf("unknown planned action kind: %q", action.Kind),
+		}
+	}
+
+	if strings.TrimSpace(action.HeadRefOID) == "" || strings.TrimSpace(action.BaseRefName) == "" {
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionSkipped,
+			Source: action.Source,
+			Reason: "planned head or base branch changed or could not be verified; retry on next poll",
+		}
+	}
+
+	latestPR, err := runner.FetchPR(ctx, action.Number)
+	if err != nil || latestPR == nil || latestPR.HeadRefOID != action.HeadRefOID || latestPR.BaseRefName != action.BaseRefName {
+		if err != nil {
+			fmt.Printf("Warning: failed to re-fetch PR #%d before apply (%v). Skipping for next poll.\n", action.Number, err)
+		} else if latestPR == nil {
+			fmt.Printf("Warning: re-fetch returned empty PR #%d before apply. Skipping for next poll.\n", action.Number)
+		} else if latestPR.HeadRefOID != action.HeadRefOID {
+			fmt.Printf("PR #%d (%s): head changed between plan (%s) and apply (%s). Skipping for next poll.\n",
+				action.Number, action.Title, action.HeadRefOID, latestPR.HeadRefOID)
+		} else {
+			fmt.Printf("PR #%d (%s): base branch changed between plan (%s) and apply (%s). Skipping for next poll.\n",
+				action.Number, action.Title, action.BaseRefName, latestPR.BaseRefName)
+		}
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionSkipped,
+			Source: action.Source,
+			Reason: "planned head or base branch changed or could not be verified; retry on next poll",
+		}
+	}
+
+	switch action.Kind {
+	case ActionKindMerge:
+		// Re-run deterministic eligibility immediately before merging because
+		// --match-head-commit does not catch label additions, draft toggles, or withdrawn approvals.
+		res := checkEligibility(*latestPR, cfg.AllowedBots, cfg.Reviewer, meta)
+		if !res.Eligible {
+			fmt.Printf("PR #%d (%s): no longer eligible before merge (%s). Skipping for next poll.\n",
+				action.Number, action.Title, res.Reason)
+			return PRSummaryResult{
+				Number: action.Number,
+				Title:  action.Title,
+				Author: action.Author,
+				Action: ActionSkipped,
+				Source: res.Source,
+				Reason: res.Reason,
+			}
+		}
+		fmt.Printf("Attempting to merge PR #%d (%s)...\n", action.Number, action.Title)
+		if err := runner.MergePR(ctx, action.Number, cfg.MergeMethod, action.HeadRefOID); err != nil {
+			fmt.Printf("Failed to merge PR #%d (possibly conflicting with a prior merge). Skipping for next run: %v\n", action.Number, err)
+			return PRSummaryResult{
+				Number: action.Number,
+				Title:  action.Title,
+				Author: action.Author,
+				Action: ActionSkipped,
+				Source: SourceMerge,
+				Reason: fmt.Sprintf("merge failed: %s", summarizeError(err)),
+			}
+		}
+		fmt.Printf("Successfully merged PR #%d.\n", action.Number)
+		prSteps := make([]EvaluationStep, len(action.Steps))
+		copy(prSteps, action.Steps)
+		prSteps = append(prSteps, EvaluationStep{
+			Name:    "Merge PR",
+			Status:  StepPassed,
+			Details: cfg.MergeMethod,
+		})
+		// Post comment after successful merge rather than before, because without merge queues,
+		// a merge attempt can fail due to race conditions or conflicts.
+		commentBody := fmt.Sprintf("Merged automatically.\n\n%s\n%s",
+			formatEvaluationSteps(prSteps), meta.ProvenanceText("Merged automatically"))
+		commentURL := postCommentSafe(ctx, runner, action.Number, commentBody)
+		return PRSummaryResult{
+			Number:     action.Number,
+			Title:      action.Title,
+			Author:     action.Author,
+			Action:     ActionMerged,
+			Source:     SourceMerge,
+			Reason:     "merged successfully",
+			CommentURL: commentURL,
+		}
+
+	case ActionKindBlock:
+		res := checkEligibility(*latestPR, cfg.AllowedBots, cfg.Reviewer, meta)
+		if !res.Blocked {
+			fmt.Printf("PR #%d (%s): block condition no longer applies before apply (%s). Skipping for next poll.\n",
+				action.Number, action.Title, res.Reason)
+			return PRSummaryResult{
+				Number: action.Number,
+				Title:  action.Title,
+				Author: action.Author,
+				Action: ActionSkipped,
+				Source: res.Source,
+				Reason: "block condition no longer applies; retry on next poll",
+			}
+		}
+		if !action.HasLabel && !hasLabel(*latestPR, blockedLabelName) {
+			if err := runner.EnsureLabel(ctx, blockedLabelName, blockedLabelDescription, blockedLabelColor); err != nil {
+				fmt.Printf("Warning: failed to ensure label %q: %v\n", blockedLabelName, err)
+			}
+			if err := runner.AddLabelToPR(ctx, action.Number, blockedLabelName); err != nil {
+				fmt.Printf("Warning: failed to add label %q to PR #%d: %v\n", blockedLabelName, action.Number, err)
+			}
+			if cfg.Reviewer != "" {
+				if err := runner.RequestReviewer(ctx, action.Number, cfg.Reviewer); err != nil {
+					fmt.Printf("Warning: failed to request reviewer %q for PR #%d: %v\n", cfg.Reviewer, action.Number, err)
+				}
+			}
+			// Why not runner.CommentPR:
+			// Requesting changes posts a review with the explanation while changing the pull request review state.
+			// Posting both an issue comment and a review would create duplicate notifications and clutter the timeline.
+			reviewBody := fmt.Sprintf("Automerge was skipped because %s. Marking with `%s` for manual review.\n\nThis review may block merging if the repository requires review approvals. If you still want to merge this pull request, please dismiss this review.\n\n%s\n%s",
+				action.Reason, blockedLabelName, formatEvaluationSteps(action.Steps), meta.ProvenanceText("Inspected"))
+			postRequestChangesSafe(ctx, runner, action.Number, reviewBody)
+		}
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionBlocked,
+			Source: action.Source,
+			Reason: action.Reason,
+		}
+
+	default:
+		var summaryReason string
+		var reviewHeader string
+		var retryHint string
+		if action.Source == SourceVulnerability {
+			summaryReason = fmt.Sprintf("vulnerability scan: %s", action.Reason)
+			reviewHeader = fmt.Sprintf("Automerge was vetoed by vulnerability scan: %s. Marking with `%s`.", action.Reason, vetoLabelName)
+			retryHint = "resolving the vulnerability or pushing new commits"
+		} else {
+			summaryReason = fmt.Sprintf("LLM veto: %s", action.Reason)
+			reviewHeader = fmt.Sprintf("Automerge was vetoed by LLM veto: %s. Marking with `%s`.", action.Reason, vetoLabelName)
+			retryHint = "updating the review bot or pushing new commits"
+		}
+		if !action.HasLabel && !hasLabel(*latestPR, vetoLabelName) {
+			if err := runner.EnsureLabel(ctx, vetoLabelName, vetoLabelDescription, vetoLabelColor); err != nil {
+				fmt.Printf("Warning: failed to ensure label %q: %v\n", vetoLabelName, err)
+			}
+			if err := runner.AddLabelToPR(ctx, action.Number, vetoLabelName); err != nil {
+				fmt.Printf("Warning: failed to add label %q to PR #%d: %v\n", vetoLabelName, action.Number, err)
+			}
+			if cfg.Reviewer != "" {
+				if err := runner.RequestReviewer(ctx, action.Number, cfg.Reviewer); err != nil {
+					fmt.Printf("Warning: failed to request reviewer %q for PR #%d: %v\n", cfg.Reviewer, action.Number, err)
+				}
+			}
+			// Why not runner.CommentPR:
+			// Requesting changes posts a review with the explanation while changing the pull request review state.
+			// Posting both an issue comment and a review would create duplicate notifications and clutter the timeline.
+			reviewBody := fmt.Sprintf("%s\n\nAs long as this label is attached, automerge will skip this pull request. Remove the label to run automerge again after %s.\n\nThis review may block merging if the repository requires review approvals. If you still want to merge this pull request, please dismiss this review.\n\n%s\n%s",
+				reviewHeader, retryHint, formatEvaluationSteps(action.Steps), meta.ProvenanceText("Inspected"))
+			postRequestChangesSafe(ctx, runner, action.Number, reviewBody)
+		}
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionVetoed,
+			Source: action.Source,
+			Reason: summaryReason,
+		}
+	}
+}
+
+func applyPlan(ctx context.Context, cfg *Config, runner CommandRunner, plan *ExecutionPlan, meta workflowmeta.Metadata) []PRSummaryResult {
+	summaries := make([]PRSummaryResult, 0, len(plan.Results)+len(plan.Actions))
+	summaries = append(summaries, plan.Results...)
+
+	for _, action := range plan.Actions {
+		func() {
+			startGroup(fmt.Sprintf("PR #%d: %s", action.Number, action.Title))
+			defer endGroup()
+			summaries = append(summaries, applyAction(ctx, cfg, runner, action, meta))
+		}()
+	}
+
+	return summaries
+}
+
+func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LLMReviewer, vulnScanner VulnerabilityScanner, meta workflowmeta.Metadata) error {
+	plan, err := planExecution(ctx, cfg, runner, reviewer, vulnScanner, meta)
+	if err != nil {
+		return err
+	}
+
+	summaries := applyPlan(ctx, cfg, runner, plan, meta)
+	writeStepSummary(summaries, meta)
 	return nil
 }
 
@@ -2274,6 +2530,17 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	runner := &DefaultCommandRunner{}
+	meta := workflowmeta.Get()
+
+	if cfg.Mode == ModeApply {
+		plan, err := readPlanFile(cfg.PlanFile)
+		if err != nil {
+			return err
+		}
+		summaries := applyPlan(ctx, cfg, runner, plan, meta)
+		writeStepSummary(summaries, meta)
+		return nil
+	}
 
 	var vulnScanner VulnerabilityScanner
 	if cfg.OSVScanner {
@@ -2285,7 +2552,23 @@ func run(ctx context.Context, args []string) error {
 		reviewer = NewGeminiReviewer(cfg.GeminiAPIKey, cfg.GeminiModel)
 	}
 
-	meta := workflowmeta.Get()
+	if cfg.Mode == ModePlan {
+		plan, err := planExecution(ctx, cfg, runner, reviewer, vulnScanner, meta)
+		if err != nil {
+			return err
+		}
+		if err := writePlanFile(cfg.PlanFile, plan); err != nil {
+			return err
+		}
+		hasActions := len(plan.Actions) > 0
+		if err := writeGitHubOutput("has_actions", strconv.FormatBool(hasActions)); err != nil {
+			return fmt.Errorf("failed to write GITHUB_OUTPUT: %w", err)
+		}
+		if !hasActions {
+			writeStepSummary(plan.Results, meta)
+		}
+		return nil
+	}
 
 	return execute(ctx, cfg, runner, reviewer, vulnScanner, meta)
 }

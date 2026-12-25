@@ -45,8 +45,7 @@ on:
         description: 'Gemini API key for LLM veto review'
         required: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   automerge:
@@ -54,19 +53,12 @@ jobs:
     if: github.repository_owner == 'kachick' # Specialized for personal use; skip on forks and other owners
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read # Read open PRs and diffs in the plan step
+      checks: read # Read CheckRun statusCheckRollup items in the plan step
+      statuses: read # Read StatusContext statusCheckRollup items in the plan step
     steps:
-      - name: Generate GitHub Apps token
-        id: publish-token
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ inputs.app-id }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-workflows: write
-          # Required because repository labels (gh label create) belong to the Issues API in GitHub REST
-          permission-issues: write
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -77,9 +69,10 @@ jobs:
             extra-substituters = https://kachick.cachix.org
             extra-trusted-public-keys = kachick.cachix.org-1:7giZGKW03gPFkbde09JNpDKCbDGGwBuU/Z11W/jUtEQ=
 
-      - name: Merge eligible bot PRs
+      - name: Plan automerge actions
+        id: plan
         env:
-          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           WORKFLOW_FILE_PATH: ${{ job.workflow_file_path }}
@@ -100,8 +93,51 @@ jobs:
 
           # Pass GEMINI_API_KEY via env rather than --gemini-api-key to keep it out of process arguments (ps)
           nix run "${FLAKE_REF}#automerge" -- \
+            --mode=plan \
+            --plan-file="${RUNNER_TEMP}/automerge-plan.json" \
             --merge-method="${MERGE_METHOD}" \
             --allowed-bots="${ALLOWED_BOTS}" \
             --llm-veto="${LLM_VETO}" \
             --gemini-model="${GEMINI_MODEL}" \
+            --reviewer="${REVIEWER}"
+
+      - name: Generate GitHub Apps token
+        id: publish-token
+        if: steps.plan.outputs.has_actions == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ inputs.app-id }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-checks: read
+          permission-statuses: read
+          permission-workflows: write
+          # Required because repository labels (gh label create) belong to the Issues API in GitHub REST
+          permission-issues: write
+
+      - name: Apply automerge actions
+        if: steps.plan.outputs.has_actions == 'true'
+        env:
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_FILE_PATH: ${{ job.workflow_file_path }}
+          MERGE_METHOD: ${{ inputs.merge-method }}
+          ALLOWED_BOTS: ${{ inputs.allowed-bots }}
+          REVIEWER: ${{ inputs.reviewer }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "${WORKFLOW_REPOSITORY}" ] && [ -n "${WORKFLOW_SHA}" ]; then
+            FLAKE_REF="github:${WORKFLOW_REPOSITORY}/${WORKFLOW_SHA}"
+          else
+            FLAKE_REF="."
+          fi
+
+          nix run "${FLAKE_REF}#automerge" -- \
+            --mode=apply \
+            --plan-file="${RUNNER_TEMP}/automerge-plan.json" \
+            --merge-method="${MERGE_METHOD}" \
+            --allowed-bots="${ALLOWED_BOTS}" \
             --reviewer="${REVIEWER}"

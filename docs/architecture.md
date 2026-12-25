@@ -31,9 +31,10 @@ Pull request jobs (`nix-diff-closures`, `betterleaks`, `cleanup-ghcr-staging`, `
 
 ```mermaid
 flowchart TD
-  subgraph Scheduled["Default branch (schedule / workflow_dispatch, GitHub App token)"]
-    Bump["bump-flake-lock"]
-    Automerge["automerge (polling every 6h)"]
+  subgraph Scheduled["Default branch (schedule / workflow_dispatch)"]
+    Bump["bump-flake-lock (GitHub App token)"]
+    AutomergePlan["automerge plan (read-only github.token + optional GEMINI_API_KEY)"]
+    AutomergeApply["automerge apply (short-lived App token, only if has_actions)"]
   end
 
   subgraph PRContext["Pull request context (github.token only)"]
@@ -54,8 +55,10 @@ flowchart TD
   GitHub -->|"pull_request / push event"| LeakScan
   NixDiff -->|"POST /v1/querybatch"| OSV
   NixDiff -->|"minimize old + post diff comment"| GitHub
-  Automerge -->|"list open PRs, diff, review, merge"| GitHub
-  Automerge -->|"optional LLM veto"| Gemini
+  AutomergePlan -->|"list open PRs and diff"| GitHub
+  AutomergePlan -->|"optional LLM veto"| Gemini
+  AutomergePlan -->|"automerge-plan.json (if has_actions)"| AutomergeApply
+  AutomergeApply -->|"label, review, merge (--match-head-commit)"| GitHub
   GitHub -->|"PR closed / comment update"| CleanupStaging
   GitHub -->|"comment update"| Minimize
   CleanupStaging -->|"delete staging tags + comment"| GitHub

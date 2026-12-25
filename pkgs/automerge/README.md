@@ -6,33 +6,49 @@ Merge eligible bot pull requests via polling.
 
 ```mermaid
 flowchart TD
-  Start["Scheduled run on default branch (GitHub App token)"]
-  List["gh pr list (open PRs)"]
-  Det{"Deterministic checks (bot, not draft, no veto/block label, MERGEABLE, green CI, version policy, maintainer approval for Copilot)"}
-  Skip1["Skip (no label, retry on next poll)"]
-  Block["Add automerge:blocked + request reviewer + REQUEST_CHANGES"]
-  Diff["gh pr diff"]
-  OSV{"OSV-Scanner diff (base branch osv-scanner.toml)"}
-  Veto["Add automerge:vetoed + request reviewer + REQUEST_CHANGES"]
-  SkipErr["Fail-closed: Skip for next poll"]
-  LLM{"Optional LLM veto (Gemini API via x-goog-api-key)"}
-  Merge["gh pr merge (--delete-branch)"]
-  Comment["leakcheck + post merge comment + step summary"]
+  subgraph Plan["Plan phase (read-only github.token + optional GEMINI_API_KEY)"]
+    Start["Scheduled run on default branch"]
+    List["gh pr list (open PRs with headRefOid)"]
+    Det{"Deterministic checks (bot, not draft, no veto/block label, MERGEABLE, green CI, version policy, maintainer approval for Copilot)"}
+    Skip1["Record Skip (no label, retry on next poll)"]
+    Diff["gh pr diff"]
+    OSV{"OSV-Scanner diff (base branch osv-scanner.toml)"}
+    SkipErr["Fail-closed: Record Skip for next poll"]
+    LLM{"Optional LLM veto (Gemini API via x-goog-api-key)"}
+    PlanFile["Write automerge-plan.json + has_actions output"]
+    SummaryNoAction["Write step summary (no writes needed)"]
+  end
+
+  subgraph Apply["Apply phase (if has_actions == true, short-lived App token, no GEMINI_API_KEY)"]
+    Mint["Mint GitHub App token"]
+    Block["Add automerge:blocked + request reviewer + REQUEST_CHANGES"]
+    Veto["Add automerge:vetoed + request reviewer + REQUEST_CHANGES"]
+    Merge["gh pr merge (--delete-branch --match-head-commit headRefOid)"]
+    MergeSkip["head moved or conflict: Record Skip"]
+    Comment["leakcheck + post merge comment"]
+    SummaryApplied["Write combined step summary"]
+  end
 
   Start --> List --> Det
-  Det -->|"temporary / ineligible / already labeled"| Skip1
-  Det -->|"policy block (e.g. major bump)"| Block
+  Det -->|"temporary / ineligible / already labeled"| Skip1 --> PlanFile
+  Det -->|"policy block (e.g. major bump)"| PlanFile
   Det -->|"eligible"| Diff
-  Diff -->|"fetch error"| SkipErr
+  Diff -->|"fetch error"| SkipErr --> PlanFile
   Diff -->|"ok"| OSV
-  OSV -->|"new CVE found"| Veto
+  OSV -->|"new CVE found"| PlanFile
   OSV -->|"scan error"| SkipErr
   OSV -->|"clean or no supported lockfiles"| LLM
-  LLM -->|"disabled or no risks"| Merge
-  LLM -->|"risk detected"| Veto
+  LLM -->|"disabled or no risks"| PlanFile
+  LLM -->|"risk detected"| PlanFile
   LLM -->|"missing key / timeout / error"| SkipErr
-  Merge -->|"conflict / race"| SkipErr
-  Merge -->|"merged"| Comment
+
+  PlanFile -->|"has_actions == false"| SummaryNoAction
+  PlanFile -->|"has_actions == true"| Mint
+  Mint -->|"block"| Block --> SummaryApplied
+  Mint -->|"veto"| Veto --> SummaryApplied
+  Mint -->|"merge"| Merge
+  Merge -->|"conflict / head mismatch"| MergeSkip --> SummaryApplied
+  Merge -->|"merged"| Comment --> SummaryApplied
 ```
 
 ## Background & Motivation
@@ -66,6 +82,7 @@ Preserve the following invariants when modifying or extending `automerge`:
 4. **Trusted Baseline & Credential Isolation**:
    - Differential vulnerability scans (`osv-scanner`) must always use configuration (`osv-scanner.toml`) from the trusted base branch, never from the patched PR tree.
    - Pass API keys via environment variables and HTTP headers (`x-goog-api-key`), never via CLI flags or URL query parameters where process tables (`ps`) or network error logs could expose them.
+   - Split evaluation (`--mode=plan`) and writes (`--mode=apply`) so the GitHub App token is minted only when at least one write action is needed and never lives during diff fetching, scanning, or LLM calls. The apply step never receives `GEMINI_API_KEY`, and merges pass `--match-head-commit <headRefOid>` so commits pushed between plan and apply fail closed.
 
 ## Implementation Limits & Operational Choices
 
@@ -116,6 +133,9 @@ name: Automerge bot PRs
 
 permissions:
   contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
 
 on:
   schedule:
