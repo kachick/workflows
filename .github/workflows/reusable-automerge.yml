@@ -26,7 +26,21 @@ on:
         description: 'Gemini model name for LLM veto'
         required: false
         type: string
-        default: 'gemini-flash-latest'
+        default: 'gemini-helium'
+      gemini-thinking-level:
+        description: 'Gemini thinking level for LLM veto (empty string omits the field)'
+        required: false
+        type: string
+        default: 'medium'
+      gemini-service-tier:
+        description: 'Gemini service tier for LLM veto (e.g. flex; empty string omits the field for standard)'
+        required: false
+        type: string
+        # Why default to 'flex':
+        # Cuts API token cost by 50% on public repos where GitHub-hosted runners are free.
+        # On private repos with billed GitHub-hosted runners, wait times (1-15m) can cost more than
+        # the API discount; pass '' (standard) when running on private repos.
+        default: 'flex'
       reviewer:
         description: 'GitHub login to request review on veto or block'
         required: false
@@ -52,7 +66,10 @@ jobs:
     name: Automerge
     if: github.repository_owner == 'kachick' # Specialized for personal use; skip on forks and other owners
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # Why 360 minutes: Public repos have free GitHub-hosted runners, and multiple PRs using
+    # Gemini Flex inference (1-15m wait each) can exceed 60 minutes. Because the GitHub App
+    # token is minted only right before apply, Flex waits do not hit its 1-hour expiry.
+    timeout-minutes: 360
     permissions:
       contents: read
       pull-requests: read # Read open PRs and diffs in the plan step
@@ -81,6 +98,8 @@ jobs:
           LLM_VETO: ${{ inputs.llm-veto }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ inputs.gemini-model }}
+          GEMINI_THINKING_LEVEL: ${{ inputs.gemini-thinking-level }}
+          GEMINI_SERVICE_TIER: ${{ inputs.gemini-service-tier }}
           REVIEWER: ${{ inputs.reviewer }}
         run: |
           set -euo pipefail
@@ -99,6 +118,8 @@ jobs:
             --allowed-bots="${ALLOWED_BOTS}" \
             --llm-veto="${LLM_VETO}" \
             --gemini-model="${GEMINI_MODEL}" \
+            --gemini-thinking-level="${GEMINI_THINKING_LEVEL}" \
+            --gemini-service-tier="${GEMINI_SERVICE_TIER}" \
             --reviewer="${REVIEWER}"
 
       - name: Generate GitHub Apps token

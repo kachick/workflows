@@ -189,15 +189,17 @@ type StatusCheckItem struct {
 }
 
 type Config struct {
-	Mode         string
-	PlanFile     string
-	AllowedBots  []string
-	MergeMethod  string
-	LLMVeto      bool
-	GeminiAPIKey string
-	GeminiModel  string
-	OSVScanner   bool
-	Reviewer     string
+	Mode                string
+	PlanFile            string
+	AllowedBots         []string
+	MergeMethod         string
+	LLMVeto             bool
+	GeminiAPIKey        string
+	GeminiModel         string
+	GeminiThinkingLevel string
+	GeminiServiceTier   string
+	OSVScanner          bool
+	Reviewer            string
 }
 
 type CommandRunner interface {
@@ -366,7 +368,9 @@ func parseConfig(args []string) (*Config, error) {
 	fs.StringVar(&allowedBotsRaw, "allowed-bots", "", "Comma-separated list of allowed bot logins")
 	fs.StringVar(&cfg.MergeMethod, "merge-method", "squash", "Merge method (squash, merge, or rebase)")
 	fs.BoolVar(&cfg.LLMVeto, "llm-veto", false, "Enable LLM veto review before merging")
-	fs.StringVar(&cfg.GeminiModel, "gemini-model", "gemini-flash-latest", "Gemini model name for LLM veto")
+	fs.StringVar(&cfg.GeminiModel, "gemini-model", "gemini-helium", "Gemini model name for LLM veto")
+	fs.StringVar(&cfg.GeminiThinkingLevel, "gemini-thinking-level", "medium", "Gemini thinking level for LLM veto (empty string omits the field)")
+	fs.StringVar(&cfg.GeminiServiceTier, "gemini-service-tier", "flex", "Gemini service tier for LLM veto (empty string omits the field for standard)")
 	fs.BoolVar(&cfg.OSVScanner, "osv-scanner", true, "Enable OSV-Scanner diff check before merging")
 	fs.StringVar(&cfg.Reviewer, "reviewer", "", "GitHub login to request review on veto or block")
 
@@ -403,6 +407,17 @@ func parseConfig(args []string) (*Config, error) {
 	if !explicit["gemini-model"] {
 		if env := os.Getenv("GEMINI_MODEL"); env != "" {
 			cfg.GeminiModel = env
+		}
+	}
+	// Use LookupEnv so env-only callers can explicitly set "" to omit the field from the request JSON.
+	if !explicit["gemini-thinking-level"] {
+		if env, ok := os.LookupEnv("GEMINI_THINKING_LEVEL"); ok {
+			cfg.GeminiThinkingLevel = env
+		}
+	}
+	if !explicit["gemini-service-tier"] {
+		if env, ok := os.LookupEnv("GEMINI_SERVICE_TIER"); ok {
+			cfg.GeminiServiceTier = env
 		}
 	}
 	if !explicit["osv-scanner"] {
@@ -1563,19 +1578,35 @@ type LLMReviewer interface {
 }
 
 type GeminiReviewer struct {
-	APIKey     string
-	Model      string
-	BaseURL    string
-	HTTPClient *http.Client
+	APIKey        string
+	Model         string
+	ThinkingLevel string
+	ServiceTier   string
+	BaseURL       string
+	HTTPClient    *http.Client
 }
 
-func NewGeminiReviewer(apiKey string, model string) *GeminiReviewer {
+const (
+	geminiRetryMaxAttempts = 3
+	geminiRequestTimeout   = 20 * time.Minute
+)
+
+// Why exponential backoff starting at 5s for 429/503 only:
+// Flex inference uses sheddable capacity and returns transient 429/503 responses during busy windows.
+// Kept as a package variable so unit tests can override the delay without slow sleeps.
+var geminiRetryBaseInterval = 5 * time.Second
+
+func NewGeminiReviewer(apiKey, model, thinkingLevel, serviceTier string) *GeminiReviewer {
 	return &GeminiReviewer{
-		APIKey:  apiKey,
-		Model:   model,
-		BaseURL: "https://generativelanguage.googleapis.com",
+		APIKey:        apiKey,
+		Model:         model,
+		ThinkingLevel: thinkingLevel,
+		ServiceTier:   serviceTier,
+		BaseURL:       "https://generativelanguage.googleapis.com",
 		HTTPClient: &http.Client{
-			Timeout: 60 * time.Second,
+			// Why 20 minutes: Flex inference can queue for 1-15 minutes.
+			// A short client timeout cancels in-flight requests that may still complete and bill on the server.
+			Timeout: geminiRequestTimeout,
 		},
 	}
 }
@@ -1596,14 +1627,25 @@ type geminiSchema struct {
 	Items      *geminiSchema            `json:"items,omitempty"`
 }
 
+type geminiThinkingConfig struct {
+	ThinkingLevel string `json:"thinkingLevel"`
+}
+
+type geminiCacheControl struct {
+	Mode string `json:"mode"`
+}
+
 type geminiGenerationConfig struct {
-	ResponseMimeType string        `json:"responseMimeType"`
-	ResponseSchema   *geminiSchema `json:"responseSchema,omitempty"`
+	ResponseMimeType string                `json:"responseMimeType"`
+	ResponseSchema   *geminiSchema         `json:"responseSchema,omitempty"`
+	ThinkingConfig   *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
 }
 
 type geminiRequest struct {
 	SystemInstruction *geminiContent         `json:"systemInstruction,omitempty"`
 	Contents          []geminiContent        `json:"contents"`
+	ServiceTier       string                 `json:"serviceTier,omitempty"`
+	CacheControl      *geminiCacheControl    `json:"cacheControl,omitempty"`
 	GenerationConfig  geminiGenerationConfig `json:"generationConfig"`
 }
 
@@ -1711,6 +1753,14 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 </untrusted_pr_data>
 `, pr.Title, pr.Author.Login, truncatedBody, truncatedDiff)
 
+	// Omit thinkingConfig when empty so models without thinkingLevel support do not error.
+	var thinkingConfig *geminiThinkingConfig
+	if g.ThinkingLevel != "" {
+		thinkingConfig = &geminiThinkingConfig{
+			ThinkingLevel: g.ThinkingLevel,
+		}
+	}
+
 	reqBody := geminiRequest{
 		SystemInstruction: &geminiContent{
 			Parts: []geminiPart{
@@ -1723,6 +1773,13 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 					{Text: prompt},
 				},
 			},
+		},
+		ServiceTier: g.ServiceTier,
+		// Why disable cache writes ("OFF"):
+		// Polling runs on spread-out schedules across repos (e.g. every 6h), so requests rarely hit the
+		// 5-minute TTL. Opting out avoids the 1.25x cache write surcharge starting in 2027-01.
+		CacheControl: &geminiCacheControl{
+			Mode: "OFF",
 		},
 		GenerationConfig: geminiGenerationConfig{
 			ResponseMimeType: "application/json",
@@ -1746,6 +1803,7 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 				},
 				Required: []string{"risk_level", "summary", "findings"},
 			},
+			ThinkingConfig: thinkingConfig,
 		},
 	}
 
@@ -1755,28 +1813,49 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 	}
 
 	url := fmt.Sprintf("%s/v1beta/models/%s:generateContent", g.BaseURL, g.Model)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes))
-	if err != nil {
-		return false, "", fmt.Errorf("failed to create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	// Pass the API key via HTTP header rather than URL query parameter so network or TLS
-	// errors returned by http.Client (*url.Error) never leak GEMINI_API_KEY into CI logs.
-	req.Header.Set("x-goog-api-key", g.APIKey)
+	var respBytes []byte
+	for attempt := 0; attempt <= geminiRetryMaxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes))
+		if err != nil {
+			return false, "", fmt.Errorf("failed to create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		// Pass the API key via HTTP header rather than URL query parameter so network or TLS
+		// errors returned by http.Client (*url.Error) never leak GEMINI_API_KEY into CI logs.
+		req.Header.Set("x-goog-api-key", g.APIKey)
 
-	resp, err := g.HTTPClient.Do(req)
-	if err != nil {
-		return false, "", fmt.Errorf("gemini api request failed: %w", err)
-	}
-	defer resp.Body.Close()
+		// Do not retry http.Client.Do errors (timeouts or dropped connections):
+		// the server may have already completed and billed the request.
+		resp, err := g.HTTPClient.Do(req)
+		if err != nil {
+			return false, "", fmt.Errorf("gemini api request failed: %w", err)
+		}
 
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return false, "", fmt.Errorf("failed to read response body: %w", err)
-	}
+		bodyBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			return false, "", fmt.Errorf("failed to read response body: %w", readErr)
+		}
 
-	if resp.StatusCode != http.StatusOK {
-		return false, "", fmt.Errorf("gemini api returned status %d: %s", resp.StatusCode, string(respBytes))
+		if resp.StatusCode == http.StatusOK {
+			respBytes = bodyBytes
+			break
+		}
+
+		// Retry only 429/503 responses where the server rejected the request before running inference.
+		if (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) && attempt < geminiRetryMaxAttempts {
+			delay := geminiRetryBaseInterval * (1 << attempt)
+			fmt.Printf("Warning: gemini api returned status %d for PR #%d. Retrying in %v (attempt %d/%d)...\n",
+				resp.StatusCode, pr.Number, delay, attempt+1, geminiRetryMaxAttempts)
+			select {
+			case <-ctx.Done():
+				return false, "", fmt.Errorf("gemini api retry canceled: %w", ctx.Err())
+			case <-time.After(delay):
+			}
+			continue
+		}
+
+		return false, "", fmt.Errorf("gemini api returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
 
 	var geminiResp geminiResponse
@@ -2549,7 +2628,7 @@ func run(ctx context.Context, args []string) error {
 
 	var reviewer LLMReviewer
 	if cfg.LLMVeto {
-		reviewer = NewGeminiReviewer(cfg.GeminiAPIKey, cfg.GeminiModel)
+		reviewer = NewGeminiReviewer(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiThinkingLevel, cfg.GeminiServiceTier)
 	}
 
 	if cfg.Mode == ModePlan {
