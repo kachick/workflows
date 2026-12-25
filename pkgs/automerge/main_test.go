@@ -350,6 +350,7 @@ func TestExecute(t *testing.T) {
 				Title:             "Renovate PR",
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
+				HeadRefOID:        "sha101",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -358,6 +359,7 @@ func TestExecute(t *testing.T) {
 				Title:             "Draft PR",
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
+				HeadRefOID:        "sha102",
 				IsDraft:           true,
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
@@ -366,6 +368,7 @@ func TestExecute(t *testing.T) {
 				Number:            103,
 				Title:             "Samuebot PR",
 				Author:            Author{Login: "app/samuebot"},
+				HeadRefOID:        "sha103",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -412,6 +415,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Title:             "Safe renovate PR",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha201",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -420,6 +424,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Title:             "Breaking renovate PR",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha202",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -428,6 +433,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Title:             "Flaky API renovate PR",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha203",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -436,6 +442,7 @@ func TestExecuteLLMVeto(t *testing.T) {
 			Title:             "Diff error renovate PR",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha204",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1564,6 +1571,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Title:             "Clean dependency update",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha401",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1572,6 +1580,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Title:             "Vulnerable dependency update",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha402",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1580,6 +1589,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Title:             "Scanner error update",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha403",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1588,6 +1598,7 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 			Title:             "No lockfile update",
 			Body:              validRenovateBody,
 			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha404",
 			Mergeable:         "MERGEABLE",
 			StatusCheckRollup: validChecks,
 		},
@@ -1725,6 +1736,7 @@ func TestExecutePostsMergeComment(t *testing.T) {
 				Title:             "Merged PR",
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
+				HeadRefOID:        "sha501",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -1733,6 +1745,7 @@ func TestExecutePostsMergeComment(t *testing.T) {
 				Title:             "Failed merge PR",
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
+				HeadRefOID:        "sha502",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -1793,6 +1806,7 @@ func TestExecuteLabelsBlockedPR(t *testing.T) {
 				Number:            601,
 				Title:             "Bump actions/checkout from 3.0.0 to 4.0.0", // Dependabot major -> blocked
 				Author:            Author{Login: "app/dependabot"},
+				HeadRefOID:        "sha601",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -2102,6 +2116,7 @@ func TestExecuteWritesStepSummary(t *testing.T) {
 				Title:             "Merged PR",
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
+				HeadRefOID:        "sha701",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -2309,6 +2324,7 @@ func TestExecuteRetriesUnknownMergeable(t *testing.T) {
 			Number:            801,
 			Title:             "Bump foo from 1.0.0 to 1.1.0",
 			Author:            Author{Login: "app/dependabot"},
+			HeadRefOID:        "sha801",
 			IsDraft:           false,
 			Mergeable:         "UNKNOWN",
 			StatusCheckRollup: validChecks,
@@ -2337,8 +2353,8 @@ func TestExecuteRetriesUnknownMergeable(t *testing.T) {
 		if len(runner.mergedPRs) != 1 || runner.mergedPRs[0] != 801 {
 			t.Errorf("expected PR 801 to be merged after retry, got %v", runner.mergedPRs)
 		}
-		if runner.fetchPRCalls[801] != 1 {
-			t.Errorf("expected 1 fetchPR call, got %d", runner.fetchPRCalls[801])
+		if runner.fetchPRCalls[801] != 2 {
+			t.Errorf("expected 2 fetchPR calls (retry + pre-apply check), got %d", runner.fetchPRCalls[801])
 		}
 	})
 
@@ -2417,6 +2433,7 @@ func TestExecuteLogGrouping(t *testing.T) {
 				Title:             "Grouped bot PR",
 				Body:              validRenovateBody,
 				Author:            Author{Login: "app/renovate"},
+				HeadRefOID:        "sha901",
 				Mergeable:         "MERGEABLE",
 				StatusCheckRollup: validChecks,
 			},
@@ -2666,6 +2683,7 @@ func TestPlanAndApplyTwoPhase(t *testing.T) {
 		applyCfg := &Config{
 			Mode:        ModeApply,
 			PlanFile:    planFile,
+			AllowedBots: defaultAllowedBots,
 			MergeMethod: "squash",
 			Reviewer:    "kachick",
 		}
@@ -2789,4 +2807,148 @@ func TestPlanAndApplyTwoPhase(t *testing.T) {
 			t.Fatalf("expected error for unknown JSON member, got nil")
 		}
 	})
+}
+
+func TestApplyActionTOCTOU(t *testing.T) {
+	validChecks := []StatusCheckItem{
+		{Status: "COMPLETED", Conclusion: "SUCCESS"},
+	}
+	cfg := &Config{
+		Mode:        ModeApply,
+		AllowedBots: defaultAllowedBots,
+		MergeMethod: "squash",
+		Reviewer:    "kachick",
+	}
+	meta := workflowmeta.Metadata{ServerURL: "https://github.com", Repository: "kachick/workflows"}
+
+	t.Run("merge skips when veto label was added after plan", func(t *testing.T) {
+		runner := &mockRunner{
+			prs: []PullRequest{
+				{
+					Number:            301,
+					Title:             "Renovate PR",
+					Body:              validRenovateBody,
+					Author:            Author{Login: "app/renovate"},
+					HeadRefOID:        "sha301",
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+					Labels:            []Label{{Name: vetoLabelName}},
+				},
+			},
+		}
+		action := PlannedAction{
+			Kind:       ActionKindMerge,
+			Number:     301,
+			Title:      "Renovate PR",
+			Author:     "app/renovate",
+			HeadRefOID: "sha301",
+			Source:     SourceMerge,
+		}
+		res := applyAction(context.Background(), cfg, runner, action, meta)
+		if res.Action != ActionSkipped || res.Source != SourceLabel {
+			t.Fatalf("expected Skipped/Label, got %+v", res)
+		}
+		if len(runner.mergedPRs) != 0 || len(runner.comments) != 0 {
+			t.Errorf("expected no merge or comment, got merged=%v comments=%v", runner.mergedPRs, runner.comments)
+		}
+	})
+
+	t.Run("merge skips when Copilot approval was withdrawn after plan", func(t *testing.T) {
+		runner := &mockRunner{
+			prs: []PullRequest{
+				{
+					Number:            302,
+					Title:             "Copilot PR",
+					Author:            Author{Login: "app/copilot-swe-agent"},
+					HeadRefOID:        "sha302",
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+					LatestReviews: []Review{
+						{
+							Author:            Author{Login: "kachick"},
+							AuthorAssociation: "OWNER",
+							State:             "DISMISSED",
+						},
+					},
+				},
+			},
+		}
+		action := PlannedAction{
+			Kind:       ActionKindMerge,
+			Number:     302,
+			Title:      "Copilot PR",
+			Author:     "app/copilot-swe-agent",
+			HeadRefOID: "sha302",
+			Source:     SourceMerge,
+		}
+		res := applyAction(context.Background(), cfg, runner, action, meta)
+		if res.Action != ActionSkipped || res.Source != SourceReview {
+			t.Fatalf("expected Skipped/Review approval, got %+v", res)
+		}
+		if len(runner.mergedPRs) != 0 {
+			t.Errorf("expected no merge, got merged=%v", runner.mergedPRs)
+		}
+	})
+
+	for _, kind := range []ActionKind{ActionKindMerge, ActionKindBlock, ActionKindVeto} {
+		t.Run(fmt.Sprintf("%s skips when headRefOid changed", kind), func(t *testing.T) {
+			runner := &mockRunner{
+				prs: []PullRequest{
+					{
+						Number:            303,
+						Title:             "Updated PR",
+						Body:              validRenovateBody,
+						Author:            Author{Login: "app/renovate"},
+						HeadRefOID:        "new-sha",
+						Mergeable:         "MERGEABLE",
+						StatusCheckRollup: validChecks,
+					},
+				},
+			}
+			action := PlannedAction{
+				Kind:       kind,
+				Number:     303,
+				Title:      "Updated PR",
+				Author:     "app/renovate",
+				HeadRefOID: "old-sha",
+				Source:     SourceLLMVeto,
+				Reason:     "risk",
+			}
+			res := applyAction(context.Background(), cfg, runner, action, meta)
+			if res.Action != ActionSkipped {
+				t.Fatalf("expected Skipped, got %+v", res)
+			}
+			if len(runner.mergedPRs) != 0 || len(runner.addedLabels) != 0 ||
+				len(runner.requestedChanges) != 0 || len(runner.requestedReviewers) != 0 {
+				t.Errorf("expected no writes on head mismatch, got merged=%v labels=%v reviews=%v reviewers=%v",
+					runner.mergedPRs, runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
+			}
+		})
+
+		t.Run(fmt.Sprintf("%s skips when FetchPR returns error", kind), func(t *testing.T) {
+			runner := &mockRunner{
+				fetchPRErrOn: map[int]error{
+					304: errors.New("api 502"),
+				},
+			}
+			action := PlannedAction{
+				Kind:       kind,
+				Number:     304,
+				Title:      "Unreachable PR",
+				Author:     "app/renovate",
+				HeadRefOID: "sha304",
+				Source:     SourceVersionBump,
+				Reason:     "major bump",
+			}
+			res := applyAction(context.Background(), cfg, runner, action, meta)
+			if res.Action != ActionSkipped {
+				t.Fatalf("expected Skipped, got %+v", res)
+			}
+			if len(runner.mergedPRs) != 0 || len(runner.addedLabels) != 0 ||
+				len(runner.requestedChanges) != 0 || len(runner.requestedReviewers) != 0 {
+				t.Errorf("expected no writes on FetchPR error, got merged=%v labels=%v reviews=%v reviewers=%v",
+					runner.mergedPRs, runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
+			}
+		})
+	}
 }

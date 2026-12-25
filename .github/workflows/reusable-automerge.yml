@@ -122,6 +122,7 @@ jobs:
           WORKFLOW_SHA: ${{ job.workflow_sha }}
           WORKFLOW_FILE_PATH: ${{ job.workflow_file_path }}
           MERGE_METHOD: ${{ inputs.merge-method }}
+          ALLOWED_BOTS: ${{ inputs.allowed-bots }}
           REVIEWER: ${{ inputs.reviewer }}
         run: |
           set -euo pipefail
@@ -136,4 +137,5 @@ jobs:
             --mode=apply \
             --plan-file="${RUNNER_TEMP}/automerge-plan.json" \
             --merge-method="${MERGE_METHOD}" \
+            --allowed-bots="${ALLOWED_BOTS}" \
             --reviewer="${REVIEWER}"

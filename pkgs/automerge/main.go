@@ -2298,8 +2298,66 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 }
 
 func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action PlannedAction, meta workflowmeta.Metadata) PRSummaryResult {
+	if action.Kind != ActionKindMerge && action.Kind != ActionKindBlock && action.Kind != ActionKindVeto {
+		fmt.Printf("Warning: skipping unknown planned action kind %q for PR #%d\n", action.Kind, action.Number)
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionSkipped,
+			Source: action.Source,
+			Reason: fmt.Sprintf("unknown planned action kind: %q", action.Kind),
+		}
+	}
+
+	if strings.TrimSpace(action.HeadRefOID) == "" {
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionSkipped,
+			Source: action.Source,
+			Reason: "planned head changed or could not be verified; retry on next poll",
+		}
+	}
+
+	latestPR, err := runner.FetchPR(ctx, action.Number)
+	if err != nil || latestPR == nil || latestPR.HeadRefOID != action.HeadRefOID {
+		if err != nil {
+			fmt.Printf("Warning: failed to re-fetch PR #%d before apply (%v). Skipping for next poll.\n", action.Number, err)
+		} else if latestPR == nil {
+			fmt.Printf("Warning: re-fetch returned empty PR #%d before apply. Skipping for next poll.\n", action.Number)
+		} else {
+			fmt.Printf("PR #%d (%s): head changed between plan (%s) and apply (%s). Skipping for next poll.\n",
+				action.Number, action.Title, action.HeadRefOID, latestPR.HeadRefOID)
+		}
+		return PRSummaryResult{
+			Number: action.Number,
+			Title:  action.Title,
+			Author: action.Author,
+			Action: ActionSkipped,
+			Source: action.Source,
+			Reason: "planned head changed or could not be verified; retry on next poll",
+		}
+	}
+
 	switch action.Kind {
 	case ActionKindMerge:
+		// Re-run deterministic eligibility immediately before merging because
+		// --match-head-commit does not catch label additions, draft toggles, or withdrawn approvals.
+		res := checkEligibility(*latestPR, cfg.AllowedBots, cfg.Reviewer, meta)
+		if !res.Eligible {
+			fmt.Printf("PR #%d (%s): no longer eligible before merge (%s). Skipping for next poll.\n",
+				action.Number, action.Title, res.Reason)
+			return PRSummaryResult{
+				Number: action.Number,
+				Title:  action.Title,
+				Author: action.Author,
+				Action: ActionSkipped,
+				Source: res.Source,
+				Reason: res.Reason,
+			}
+		}
 		fmt.Printf("Attempting to merge PR #%d (%s)...\n", action.Number, action.Title)
 		if err := runner.MergePR(ctx, action.Number, cfg.MergeMethod, action.HeadRefOID); err != nil {
 			fmt.Printf("Failed to merge PR #%d (possibly conflicting with a prior merge). Skipping for next run: %v\n", action.Number, err)
@@ -2336,7 +2394,7 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 		}
 
 	case ActionKindBlock:
-		if !action.HasLabel {
+		if !action.HasLabel && !hasLabel(*latestPR, blockedLabelName) {
 			if err := runner.EnsureLabel(ctx, blockedLabelName, blockedLabelDescription, blockedLabelColor); err != nil {
 				fmt.Printf("Warning: failed to ensure label %q: %v\n", blockedLabelName, err)
 			}
@@ -2364,7 +2422,7 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 			Reason: action.Reason,
 		}
 
-	case ActionKindVeto:
+	default:
 		var summaryReason string
 		var reviewHeader string
 		var retryHint string
@@ -2377,7 +2435,7 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 			reviewHeader = fmt.Sprintf("Automerge was vetoed by LLM veto: %s. Marking with `%s`.", action.Reason, vetoLabelName)
 			retryHint = "updating the review bot or pushing new commits"
 		}
-		if !action.HasLabel {
+		if !action.HasLabel && !hasLabel(*latestPR, vetoLabelName) {
 			if err := runner.EnsureLabel(ctx, vetoLabelName, vetoLabelDescription, vetoLabelColor); err != nil {
 				fmt.Printf("Warning: failed to ensure label %q: %v\n", vetoLabelName, err)
 			}
@@ -2403,17 +2461,6 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 			Action: ActionVetoed,
 			Source: action.Source,
 			Reason: summaryReason,
-		}
-
-	default:
-		fmt.Printf("Warning: skipping unknown planned action kind %q for PR #%d\n", action.Kind, action.Number)
-		return PRSummaryResult{
-			Number: action.Number,
-			Title:  action.Title,
-			Author: action.Author,
-			Action: ActionSkipped,
-			Source: action.Source,
-			Reason: fmt.Sprintf("unknown planned action kind: %q", action.Kind),
 		}
 	}
 }
