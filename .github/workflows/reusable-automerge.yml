@@ -107,6 +107,9 @@ jobs:
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ inputs.app-id }}
+          # Prefer OIDC workload federation when personal accounts are supported.
+          # As of Dec 2026, the public preview requires a private org-owned app and workflows in the same org.
+          # https://github.com/orgs/community/discussions/215945
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
