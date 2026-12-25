@@ -54,6 +54,12 @@ func TestParseConfigDefaults(t *testing.T) {
 	if cfg.GeminiModel != "gemini-helium" {
 		t.Errorf("expected default gemini-model 'gemini-helium', got %q", cfg.GeminiModel)
 	}
+	if cfg.GeminiThinkingLevel != "medium" {
+		t.Errorf("expected default gemini-thinking-level 'medium', got %q", cfg.GeminiThinkingLevel)
+	}
+	if cfg.GeminiServiceTier != "flex" {
+		t.Errorf("expected default gemini-service-tier 'flex', got %q", cfg.GeminiServiceTier)
+	}
 	if cfg.Reviewer != "" {
 		t.Errorf("expected default reviewer empty, got %q", cfg.Reviewer)
 	}
@@ -62,12 +68,16 @@ func TestParseConfigDefaults(t *testing.T) {
 func TestParseConfigFlags(t *testing.T) {
 	t.Setenv("OSV_SCANNER", "false")
 	t.Setenv("MERGE_METHOD", "merge")
+	t.Setenv("GEMINI_THINKING_LEVEL", "high")
+	t.Setenv("GEMINI_SERVICE_TIER", "flex")
 	args := []string{
 		"--merge-method=rebase",
 		"--allowed-bots=custom-bot,another-bot",
 		"--llm-veto=true",
 		"--osv-scanner=true",
 		"--gemini-model=custom-model",
+		"--gemini-thinking-level=low",
+		"--gemini-service-tier=",
 		"--reviewer=custom-reviewer",
 	}
 
@@ -91,6 +101,12 @@ func TestParseConfigFlags(t *testing.T) {
 	}
 	if cfg.GeminiModel != "custom-model" {
 		t.Errorf("expected gemini-model 'custom-model', got %q", cfg.GeminiModel)
+	}
+	if cfg.GeminiThinkingLevel != "low" {
+		t.Errorf("expected gemini-thinking-level 'low', got %q", cfg.GeminiThinkingLevel)
+	}
+	if cfg.GeminiServiceTier != "" {
+		t.Errorf("expected explicit empty --gemini-service-tier to override env, got %q", cfg.GeminiServiceTier)
 	}
 	if cfg.Reviewer != "custom-reviewer" {
 		t.Errorf("expected reviewer 'custom-reviewer', got %q", cfg.Reviewer)
@@ -123,6 +139,8 @@ func TestParseConfigEnvFallback(t *testing.T) {
 	t.Setenv("LLM_VETO", "true")
 	t.Setenv("GEMINI_API_KEY", "env-api-key")
 	t.Setenv("GEMINI_MODEL", "env-model")
+	t.Setenv("GEMINI_THINKING_LEVEL", "high")
+	t.Setenv("GEMINI_SERVICE_TIER", "priority")
 	t.Setenv("REVIEWER", "env-reviewer")
 
 	cfg, err := parseConfig([]string{})
@@ -145,6 +163,12 @@ func TestParseConfigEnvFallback(t *testing.T) {
 	}
 	if cfg.GeminiModel != "env-model" {
 		t.Errorf("expected gemini-model from env, got %q", cfg.GeminiModel)
+	}
+	if cfg.GeminiThinkingLevel != "high" {
+		t.Errorf("expected gemini-thinking-level from env, got %q", cfg.GeminiThinkingLevel)
+	}
+	if cfg.GeminiServiceTier != "priority" {
+		t.Errorf("expected gemini-service-tier from env, got %q", cfg.GeminiServiceTier)
 	}
 	if cfg.Reviewer != "env-reviewer" {
 		t.Errorf("expected reviewer from env, got %q", cfg.Reviewer)
@@ -733,10 +757,12 @@ func TestGeminiReviewerHTTP(t *testing.T) {
 		defer server.Close()
 
 		reviewer := &GeminiReviewer{
-			APIKey:     "test-api-key",
-			Model:      "gemini-3.8-flash",
-			BaseURL:    server.URL,
-			HTTPClient: server.Client(),
+			APIKey:        "test-api-key",
+			Model:         "gemini-helium",
+			ThinkingLevel: "medium",
+			ServiceTier:   "flex",
+			BaseURL:       server.URL,
+			HTTPClient:    server.Client(),
 		}
 
 		pr := PullRequest{
@@ -779,10 +805,12 @@ func TestGeminiReviewerHTTP(t *testing.T) {
 		defer server.Close()
 
 		reviewer := &GeminiReviewer{
-			APIKey:     "test-api-key",
-			Model:      "gemini-3.8-flash",
-			BaseURL:    server.URL,
-			HTTPClient: server.Client(),
+			APIKey:        "test-api-key",
+			Model:         "gemini-helium",
+			ThinkingLevel: "medium",
+			ServiceTier:   "flex",
+			BaseURL:       server.URL,
+			HTTPClient:    server.Client(),
 		}
 
 		pr := PullRequest{
@@ -801,6 +829,88 @@ func TestGeminiReviewerHTTP(t *testing.T) {
 		}
 		if reason != "[HIGH] breaking_change: removed foo()" {
 			t.Errorf("expected reason '[HIGH] breaking_change: removed foo()', got %q", reason)
+		}
+	})
+
+	t.Run("omits serviceTier and thinkingConfig when empty", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bodyBytes, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatalf("failed to read request body: %v", err)
+			}
+			var raw map[string]any
+			if err := json.Unmarshal(bodyBytes, &raw); err != nil {
+				t.Fatalf("failed to unmarshal request payload: %v", err)
+			}
+			if _, ok := raw["serviceTier"]; ok {
+				t.Errorf("expected serviceTier to be omitted, got %v", raw["serviceTier"])
+			}
+			genCfg, _ := raw["generationConfig"].(map[string]any)
+			if _, ok := genCfg["thinkingConfig"]; ok {
+				t.Errorf("expected thinkingConfig to be omitted, got %v", genCfg["thinkingConfig"])
+			}
+			if cacheCfg, ok := raw["cacheControl"].(map[string]any); !ok || cacheCfg["mode"] != "OFF" {
+				t.Errorf("expected cacheControl.mode 'OFF', got %v", raw["cacheControl"])
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [
+					{
+						"content": {
+							"parts": [
+								{
+									"text": "{\"risk_level\": \"LOW\", \"summary\": \"ok\", \"findings\": []}"
+								}
+							]
+						}
+					}
+				]
+			}`))
+		}))
+		defer server.Close()
+
+		reviewer := &GeminiReviewer{
+			APIKey:     "test-api-key",
+			Model:      "custom-model",
+			BaseURL:    server.URL,
+			HTTPClient: server.Client(),
+		}
+
+		veto, _, err := reviewer.ReviewPR(context.Background(), PullRequest{Number: 8}, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if veto {
+			t.Errorf("expected veto false, got true")
+		}
+	})
+
+	t.Run("bad request returns error without retrying", func(t *testing.T) {
+		attempts := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("invalid thinkingLevel"))
+		}))
+		defer server.Close()
+
+		reviewer := &GeminiReviewer{
+			APIKey:        "test-api-key",
+			Model:         "gemini-helium",
+			ThinkingLevel: "invalid",
+			ServiceTier:   "flex",
+			BaseURL:       server.URL,
+			HTTPClient:    server.Client(),
+		}
+
+		_, _, err := reviewer.ReviewPR(context.Background(), PullRequest{Number: 9}, "")
+		if err == nil {
+			t.Fatal("expected error on 400, got nil")
+		}
+		if attempts != 1 {
+			t.Errorf("expected 1 attempt without retrying 400, got %d", attempts)
 		}
 	})
 
@@ -963,10 +1073,12 @@ func TestGeminiReviewerHTTP(t *testing.T) {
 		defer server.Close()
 
 		reviewer := &GeminiReviewer{
-			APIKey:     "test-api-key",
-			Model:      "gemini-3.8-flash",
-			BaseURL:    server.URL,
-			HTTPClient: server.Client(),
+			APIKey:        "test-api-key",
+			Model:         "gemini-helium",
+			ThinkingLevel: "medium",
+			ServiceTier:   "flex",
+			BaseURL:       server.URL,
+			HTTPClient:    server.Client(),
 		}
 
 		pr := PullRequest{Number: 5}

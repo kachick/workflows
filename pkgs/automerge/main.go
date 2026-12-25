@@ -189,15 +189,17 @@ type StatusCheckItem struct {
 }
 
 type Config struct {
-	Mode         string
-	PlanFile     string
-	AllowedBots  []string
-	MergeMethod  string
-	LLMVeto      bool
-	GeminiAPIKey string
-	GeminiModel  string
-	OSVScanner   bool
-	Reviewer     string
+	Mode                string
+	PlanFile            string
+	AllowedBots         []string
+	MergeMethod         string
+	LLMVeto             bool
+	GeminiAPIKey        string
+	GeminiModel         string
+	GeminiThinkingLevel string
+	GeminiServiceTier   string
+	OSVScanner          bool
+	Reviewer            string
 }
 
 type CommandRunner interface {
@@ -367,6 +369,8 @@ func parseConfig(args []string) (*Config, error) {
 	fs.StringVar(&cfg.MergeMethod, "merge-method", "squash", "Merge method (squash, merge, or rebase)")
 	fs.BoolVar(&cfg.LLMVeto, "llm-veto", false, "Enable LLM veto review before merging")
 	fs.StringVar(&cfg.GeminiModel, "gemini-model", "gemini-helium", "Gemini model name for LLM veto")
+	fs.StringVar(&cfg.GeminiThinkingLevel, "gemini-thinking-level", "medium", "Gemini thinking level for LLM veto (empty string omits the field)")
+	fs.StringVar(&cfg.GeminiServiceTier, "gemini-service-tier", "flex", "Gemini service tier for LLM veto (empty string omits the field for standard)")
 	fs.BoolVar(&cfg.OSVScanner, "osv-scanner", true, "Enable OSV-Scanner diff check before merging")
 	fs.StringVar(&cfg.Reviewer, "reviewer", "", "GitHub login to request review on veto or block")
 
@@ -403,6 +407,16 @@ func parseConfig(args []string) (*Config, error) {
 	if !explicit["gemini-model"] {
 		if env := os.Getenv("GEMINI_MODEL"); env != "" {
 			cfg.GeminiModel = env
+		}
+	}
+	if !explicit["gemini-thinking-level"] {
+		if env := os.Getenv("GEMINI_THINKING_LEVEL"); env != "" {
+			cfg.GeminiThinkingLevel = env
+		}
+	}
+	if !explicit["gemini-service-tier"] {
+		if env := os.Getenv("GEMINI_SERVICE_TIER"); env != "" {
+			cfg.GeminiServiceTier = env
 		}
 	}
 	if !explicit["osv-scanner"] {
@@ -1563,10 +1577,12 @@ type LLMReviewer interface {
 }
 
 type GeminiReviewer struct {
-	APIKey     string
-	Model      string
-	BaseURL    string
-	HTTPClient *http.Client
+	APIKey        string
+	Model         string
+	ThinkingLevel string
+	ServiceTier   string
+	BaseURL       string
+	HTTPClient    *http.Client
 }
 
 const (
@@ -1579,11 +1595,13 @@ const (
 // Kept as a package variable so unit tests can override the delay without slow sleeps.
 var geminiRetryBaseInterval = 5 * time.Second
 
-func NewGeminiReviewer(apiKey string, model string) *GeminiReviewer {
+func NewGeminiReviewer(apiKey, model, thinkingLevel, serviceTier string) *GeminiReviewer {
 	return &GeminiReviewer{
-		APIKey:  apiKey,
-		Model:   model,
-		BaseURL: "https://generativelanguage.googleapis.com",
+		APIKey:        apiKey,
+		Model:         model,
+		ThinkingLevel: thinkingLevel,
+		ServiceTier:   serviceTier,
+		BaseURL:       "https://generativelanguage.googleapis.com",
 		HTTPClient: &http.Client{
 			// Why 20 minutes: Flex inference can queue for 1-15 minutes.
 			// A short client timeout cancels in-flight requests that may still complete and bill on the server.
@@ -1734,6 +1752,16 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 </untrusted_pr_data>
 `, pr.Title, pr.Author.Login, truncatedBody, truncatedDiff)
 
+	// Why thinkingLevel defaults to "medium":
+	// gemini-helium defaults to "high", which spends more billed thinking tokens than needed for PR risk veto.
+	// Passing an empty string omits thinkingConfig so models without thinkingLevel support do not error.
+	var thinkingConfig *geminiThinkingConfig
+	if g.ThinkingLevel != "" {
+		thinkingConfig = &geminiThinkingConfig{
+			ThinkingLevel: g.ThinkingLevel,
+		}
+	}
+
 	reqBody := geminiRequest{
 		SystemInstruction: &geminiContent{
 			Parts: []geminiPart{
@@ -1747,11 +1775,11 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 				},
 			},
 		},
-		// Why serviceTier "flex":
+		// Why serviceTier defaults to "flex":
 		// Cuts Gemini API token cost by 50% for background PR polling on public repos (free GitHub runners).
 		// On private repos with billed GitHub-hosted runners, Flex wait times (1-15m) can cost more in runner
-		// minutes than the API discount saves; reconsider this setting before using it on private repos.
-		ServiceTier: "flex",
+		// minutes than the API discount saves; pass "" (standard) before using it on private repos.
+		ServiceTier: g.ServiceTier,
 		// Why disable cache writes ("OFF"):
 		// Polling runs on spread-out schedules across repos (e.g. every 6h), so requests rarely hit the
 		// 5-minute TTL. Opting out avoids the 1.25x cache write surcharge starting in 2027-01.
@@ -1780,11 +1808,7 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 				},
 				Required: []string{"risk_level", "summary", "findings"},
 			},
-			// Why thinkingLevel "medium":
-			// gemini-helium defaults to "high", which spends more billed thinking tokens than needed for PR risk veto.
-			ThinkingConfig: &geminiThinkingConfig{
-				ThinkingLevel: "medium",
-			},
+			ThinkingConfig: thinkingConfig,
 		},
 	}
 
@@ -2609,7 +2633,7 @@ func run(ctx context.Context, args []string) error {
 
 	var reviewer LLMReviewer
 	if cfg.LLMVeto {
-		reviewer = NewGeminiReviewer(cfg.GeminiAPIKey, cfg.GeminiModel)
+		reviewer = NewGeminiReviewer(cfg.GeminiAPIKey, cfg.GeminiModel, cfg.GeminiThinkingLevel, cfg.GeminiServiceTier)
 	}
 
 	if cfg.Mode == ModePlan {
