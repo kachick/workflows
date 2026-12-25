@@ -182,6 +182,7 @@ type mockRunner struct {
 	ensuredLabels        []string
 	addedLabels          map[int][]string
 	mergedPRs            []int
+	mergedHeadOIDs       map[int]string
 	mergeErrOn           map[int]error
 	comments             map[int][]string
 	commentErrOn         map[int]error
@@ -247,11 +248,15 @@ func (m *mockRunner) AddLabelToPR(ctx context.Context, number int, label string)
 	return nil
 }
 
-func (m *mockRunner) MergePR(ctx context.Context, number int, method string) error {
+func (m *mockRunner) MergePR(ctx context.Context, number int, method string, headRefOID string) error {
 	if err, ok := m.mergeErrOn[number]; ok {
 		return err
 	}
+	if m.mergedHeadOIDs == nil {
+		m.mergedHeadOIDs = make(map[int]string)
+	}
 	m.mergedPRs = append(m.mergedPRs, number)
+	m.mergedHeadOIDs[number] = headRefOID
 	return nil
 }
 
@@ -2493,4 +2498,295 @@ func TestScanDirectoryWithCleanLockfile(t *testing.T) {
 	if len(res.findings) != 0 {
 		t.Errorf("expected 0 vulnerability findings, got %v", res.findings)
 	}
+}
+
+func TestParseConfigModeAndPlanFile(t *testing.T) {
+	t.Run("default mode is all", func(t *testing.T) {
+		cfg, err := parseConfig(nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeAll {
+			t.Errorf("expected default mode %q, got %q", ModeAll, cfg.Mode)
+		}
+	})
+
+	t.Run("plan and apply accept plan-file", func(t *testing.T) {
+		for _, mode := range []string{ModePlan, ModeApply} {
+			cfg, err := parseConfig([]string{"--mode=" + mode, "--plan-file=/tmp/plan.json"})
+			if err != nil {
+				t.Fatalf("mode %s: unexpected error: %v", mode, err)
+			}
+			if cfg.Mode != mode || cfg.PlanFile != "/tmp/plan.json" {
+				t.Errorf("got mode=%q plan-file=%q", cfg.Mode, cfg.PlanFile)
+			}
+		}
+	})
+
+	t.Run("invalid mode fails", func(t *testing.T) {
+		if _, err := parseConfig([]string{"--mode=dry-run"}); err == nil {
+			t.Errorf("expected error for invalid mode, got nil")
+		}
+	})
+
+	t.Run("missing plan-file fails for plan and apply", func(t *testing.T) {
+		for _, mode := range []string{ModePlan, ModeApply} {
+			if _, err := parseConfig([]string{"--mode=" + mode}); err == nil {
+				t.Errorf("expected error for mode %s without --plan-file, got nil", mode)
+			}
+		}
+	})
+}
+
+func TestDefaultCommandRunnerMergePRRequiresHeadRefOID(t *testing.T) {
+	runner := &DefaultCommandRunner{}
+	if err := runner.MergePR(context.Background(), 42, "squash", ""); err == nil {
+		t.Fatalf("expected error when headRefOID is empty, got nil")
+	}
+	if err := runner.MergePR(context.Background(), 42, "squash", "   "); err == nil {
+		t.Fatalf("expected error when headRefOID is whitespace, got nil")
+	}
+}
+
+func TestPlanAndApplyTwoPhase(t *testing.T) {
+	validChecks := []StatusCheckItem{
+		{Status: "COMPLETED", Conclusion: "SUCCESS"},
+	}
+
+	t.Run("plan performs no writes and apply executes all actions with combined summary", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		planFile := filepath.Join(tmpDir, "automerge-plan.json")
+		summaryFile := filepath.Join(tmpDir, "step_summary.md")
+		t.Setenv("GITHUB_STEP_SUMMARY", summaryFile)
+
+		runner := &mockRunner{
+			prs: []PullRequest{
+				{
+					Number:            101,
+					Title:             "Mergeable PR",
+					Body:              validRenovateBody,
+					Author:            Author{Login: "app/renovate"},
+					HeadRefOID:        "abc1234",
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+				{
+					Number:            102,
+					Title:             "Merge fail PR",
+					Body:              validRenovateBody,
+					Author:            Author{Login: "app/renovate"},
+					HeadRefOID:        "def5678",
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+				{
+					Number:            103,
+					Title:             "Bump foo from 1.0.0 to 2.0.0",
+					Author:            Author{Login: "app/dependabot"},
+					HeadRefOID:        "111aaaa",
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+				{
+					Number:            104,
+					Title:             "Vetoed PR",
+					Body:              validRenovateBody,
+					Author:            Author{Login: "app/renovate"},
+					HeadRefOID:        "222bbbb",
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+				{
+					Number:            105,
+					Title:             "Draft PR",
+					Body:              validRenovateBody,
+					Author:            Author{Login: "app/renovate"},
+					IsDraft:           true,
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+			},
+			mergeErrOn: map[int]error{
+				102: errors.New("head branch was modified"),
+			},
+		}
+
+		reviewer := &mockReviewer{
+			reviews: map[int]vetoDecision{
+				101: {Veto: false, Reason: "safe"},
+				102: {Veto: false, Reason: "safe"},
+				104: {Veto: true, Reason: "suspicious change"},
+			},
+		}
+
+		cfg := &Config{
+			Mode:         ModePlan,
+			PlanFile:     planFile,
+			AllowedBots:  defaultAllowedBots,
+			MergeMethod:  "squash",
+			LLMVeto:      true,
+			GeminiAPIKey: "dummy-key",
+			GeminiModel:  "gemini-flash-latest",
+			Reviewer:     "kachick",
+		}
+		meta := workflowmeta.Metadata{ServerURL: "https://github.com", Repository: "kachick/workflows"}
+
+		plan, err := planExecution(context.Background(), cfg, runner, reviewer, nil, meta)
+		if err != nil {
+			t.Fatalf("planExecution failed: %v", err)
+		}
+
+		// Plan phase must never call write methods
+		if len(runner.mergedPRs) != 0 || len(runner.ensuredLabels) != 0 || len(runner.addedLabels) != 0 ||
+			len(runner.comments) != 0 || len(runner.requestedChanges) != 0 || len(runner.requestedReviewers) != 0 {
+			t.Fatalf("planExecution performed unexpected writes: merged=%v labels=%v added=%v comments=%v reviews=%v reviewers=%v",
+				runner.mergedPRs, runner.ensuredLabels, runner.addedLabels, runner.comments, runner.requestedChanges, runner.requestedReviewers)
+		}
+
+		if len(plan.Results) != 1 || plan.Results[0].Number != 105 {
+			t.Fatalf("expected 1 plan result for PR 105, got %+v", plan.Results)
+		}
+		if len(plan.Actions) != 4 {
+			t.Fatalf("expected 4 planned actions, got %d", len(plan.Actions))
+		}
+
+		// Write and re-read plan file
+		if err := writePlanFile(planFile, plan); err != nil {
+			t.Fatalf("writePlanFile failed: %v", err)
+		}
+		if _, err := os.Stat(summaryFile); !os.IsNotExist(err) {
+			t.Errorf("expected step summary not to be written during plan with actions, got err=%v", err)
+		}
+
+		loaded, err := readPlanFile(planFile)
+		if err != nil {
+			t.Fatalf("readPlanFile failed: %v", err)
+		}
+
+		applyCfg := &Config{
+			Mode:        ModeApply,
+			PlanFile:    planFile,
+			MergeMethod: "squash",
+			Reviewer:    "kachick",
+		}
+		summaries := applyPlan(context.Background(), applyCfg, runner, loaded, meta)
+		writeStepSummary(summaries, meta)
+
+		if !slices.Equal(runner.mergedPRs, []int{101}) {
+			t.Errorf("expected merged PRs [101], got %v", runner.mergedPRs)
+		}
+		if runner.mergedHeadOIDs[101] != "abc1234" {
+			t.Errorf("expected headRefOid abc1234 for PR 101, got %q", runner.mergedHeadOIDs[101])
+		}
+		if !slices.Equal(runner.addedLabels[103], []string{blockedLabelName}) {
+			t.Errorf("expected PR 103 blocked label, got %v", runner.addedLabels[103])
+		}
+		if !slices.Equal(runner.addedLabels[104], []string{vetoLabelName}) {
+			t.Errorf("expected PR 104 veto label, got %v", runner.addedLabels[104])
+		}
+		if len(runner.requestedChanges[103]) != 1 || len(runner.requestedChanges[104]) != 1 {
+			t.Errorf("expected REQUEST_CHANGES reviews on 103 and 104, got %v", runner.requestedChanges)
+		}
+		if !slices.Equal(runner.requestedReviewers[103], []string{"kachick"}) ||
+			!slices.Equal(runner.requestedReviewers[104], []string{"kachick"}) {
+			t.Errorf("expected reviewer kachick on 103 and 104, got %v", runner.requestedReviewers)
+		}
+
+		byPR := make(map[int]PRSummaryResult, len(summaries))
+		for _, s := range summaries {
+			byPR[s.Number] = s
+		}
+		if byPR[101].Action != ActionMerged || byPR[102].Action != ActionSkipped ||
+			byPR[103].Action != ActionBlocked || byPR[104].Action != ActionVetoed ||
+			byPR[105].Action != ActionSkipped {
+			t.Errorf("unexpected summary actions: %+v", byPR)
+		}
+
+		summaryBytes, err := os.ReadFile(summaryFile)
+		if err != nil {
+			t.Fatalf("failed to read step summary: %v", err)
+		}
+		summary := string(summaryBytes)
+		for _, want := range []string{"#101", "#102", "#103", "#104", "#105"} {
+			if !strings.Contains(summary, want) {
+				t.Errorf("expected combined step summary to contain %s, got:\n%s", want, summary)
+			}
+		}
+	})
+
+	t.Run("plan writes has_actions=false and step summary when only skips or already-labeled PRs", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		outputFile := filepath.Join(tmpDir, "github_output")
+		summaryFile := filepath.Join(tmpDir, "step_summary.md")
+		t.Setenv("GITHUB_OUTPUT", outputFile)
+		t.Setenv("GITHUB_STEP_SUMMARY", summaryFile)
+
+		runner := &mockRunner{
+			prs: []PullRequest{
+				{
+					Number:            201,
+					Title:             "Draft PR",
+					Author:            Author{Login: "app/renovate"},
+					IsDraft:           true,
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+				{
+					Number:            202,
+					Title:             "Already blocked PR",
+					Author:            Author{Login: "app/dependabot"},
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+					Labels:            []Label{{Name: blockedLabelName}},
+				},
+			},
+		}
+
+		cfg := &Config{
+			Mode:        ModePlan,
+			AllowedBots: defaultAllowedBots,
+			MergeMethod: "squash",
+		}
+		meta := workflowmeta.Metadata{ServerURL: "https://github.com", Repository: "kachick/workflows"}
+
+		plan, err := planExecution(context.Background(), cfg, runner, nil, nil, meta)
+		if err != nil {
+			t.Fatalf("planExecution failed: %v", err)
+		}
+		if len(plan.Actions) != 0 {
+			t.Fatalf("expected 0 planned actions, got %+v", plan.Actions)
+		}
+		if err := writeGitHubOutput("has_actions", "false"); err != nil {
+			t.Fatalf("writeGitHubOutput failed: %v", err)
+		}
+		writeStepSummary(plan.Results, meta)
+
+		outBytes, err := os.ReadFile(outputFile)
+		if err != nil {
+			t.Fatalf("failed to read GITHUB_OUTPUT: %v", err)
+		}
+		if strings.TrimSpace(string(outBytes)) != "has_actions=false" {
+			t.Errorf("expected has_actions=false, got %q", string(outBytes))
+		}
+
+		summaryBytes, err := os.ReadFile(summaryFile)
+		if err != nil {
+			t.Fatalf("failed to read step summary: %v", err)
+		}
+		summary := string(summaryBytes)
+		if !strings.Contains(summary, "#201") || !strings.Contains(summary, "#202") {
+			t.Errorf("expected step summary to contain #201 and #202, got:\n%s", summary)
+		}
+	})
+
+	t.Run("readPlanFile rejects unknown JSON fields", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		badPlan := filepath.Join(tmpDir, "bad-plan.json")
+		if err := os.WriteFile(badPlan, []byte(`{"results":[],"actions":[],"extra":true}`), 0o600); err != nil {
+			t.Fatalf("failed to write bad plan: %v", err)
+		}
+		if _, err := readPlanFile(badPlan); err == nil {
+			t.Fatalf("expected error for unknown JSON member, got nil")
+		}
+	})
 }
