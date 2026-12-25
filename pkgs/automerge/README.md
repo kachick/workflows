@@ -104,6 +104,12 @@ Preserve the following invariants when modifying or extending `automerge`:
     - Unlike version bump bots (Dependabot, Renovate), Copilot coding agent PRs contain arbitrary code changes.
     - To prevent untrusted changes or prompt injections from auto-merging, `automerge` requires an explicit `APPROVED` review from a maintainer (the configured reviewer or repository `OWNER`/`COLLABORATOR`/`MEMBER`) before merging Copilot agent PRs.
     - When approval is missing or changes are requested, `automerge` skips the PR without noisy labels until a maintainer approves it.
+- **Why `gemini-helium` with Flex inference, `thinkingLevel: "medium"`, and cache writes off**:
+  - Starting 2027-01, Flash introductory pricing ends and doubles to match `gemini-helium`. Using `gemini-helium` with `serviceTier: "flex"` (50% discount) adopts the newer model early without date-based switching branches.
+  - Because polling runs on spread-out schedules across repositories (e.g. every 6 hours), requests rarely hit the 5-minute implicit cache TTL. Setting `cacheControl.mode: "OFF"` avoids the 1.25x cache write surcharge starting in 2027-01.
+  - `gemini-helium` defaults to `thinkingLevel: "high"`. Explicitly setting `thinkingLevel: "medium"` limits billed thinking tokens while keeping review quality for PR veto.
+  - Flex inference requests can wait 1-15 minutes, so the HTTP client uses a 20-minute timeout and retries only `429` / `503` responses (up to 3 times with exponential backoff). Client timeouts and network errors fail closed without retrying to prevent double billing.
+  - **Private repository caution**: Flex is cost-effective on public repositories with free GitHub-hosted runners. On private repositories with billed runners, waiting 1-15 minutes per PR can cost more in runner minutes than the API discount saves; reconsider `serviceTier: "flex"` and `timeout-minutes: 360` before using LLM veto on private repositories.
 - **Why OSV-Scanner runs before LLM veto**:
   - `osv-scanner` deterministically compares base and PR trees to catch newly introduced CVEs in supported lockfiles (`go.mod`, `Cargo.lock`, `package-lock.json`, etc.). Note that `flake.lock` is not directly supported by `osv-scanner` and is inspected by `nix-diff-closures` instead.
   - Running this check first rejects known vulnerabilities immediately without spending LLM API tokens.

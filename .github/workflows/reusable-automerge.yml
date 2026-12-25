@@ -26,7 +26,7 @@ on:
         description: 'Gemini model name for LLM veto'
         required: false
         type: string
-        default: 'gemini-flash-latest'
+        default: 'gemini-helium'
       reviewer:
         description: 'GitHub login to request review on veto or block'
         required: false
@@ -52,7 +52,10 @@ jobs:
     name: Automerge
     if: github.repository_owner == 'kachick' # Specialized for personal use; skip on forks and other owners
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # Why 360 minutes: Public repos have free GitHub-hosted runners, and multiple PRs using
+    # Gemini Flex inference (1-15m wait each) can exceed 60 minutes. Because the GitHub App
+    # token is minted only right before apply, Flex waits do not hit its 1-hour expiry.
+    timeout-minutes: 360
     permissions:
       contents: read
       pull-requests: read # Read open PRs and diffs in the plan step
