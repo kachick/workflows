@@ -1752,9 +1752,7 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 </untrusted_pr_data>
 `, pr.Title, pr.Author.Login, truncatedBody, truncatedDiff)
 
-	// Why thinkingLevel defaults to "medium":
-	// gemini-helium defaults to "high", which spends more billed thinking tokens than needed for PR risk veto.
-	// Passing an empty string omits thinkingConfig so models without thinkingLevel support do not error.
+	// Omit thinkingConfig when empty so models without thinkingLevel support do not error.
 	var thinkingConfig *geminiThinkingConfig
 	if g.ThinkingLevel != "" {
 		thinkingConfig = &geminiThinkingConfig{
@@ -1775,10 +1773,6 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 				},
 			},
 		},
-		// Why serviceTier defaults to "flex":
-		// Cuts Gemini API token cost by 50% for background PR polling on public repos (free GitHub runners).
-		// On private repos with billed GitHub-hosted runners, Flex wait times (1-15m) can cost more in runner
-		// minutes than the API discount saves; pass "" (standard) before using it on private repos.
 		ServiceTier: g.ServiceTier,
 		// Why disable cache writes ("OFF"):
 		// Polling runs on spread-out schedules across repos (e.g. every 6h), so requests rarely hit the
