@@ -555,13 +555,16 @@ func TestExecuteLLMVeto(t *testing.T) {
 	}
 
 	err := execute(context.Background(), cfg, runner, reviewer, nil, workflowmeta.Metadata{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected error when LLM veto fails for PR 203, got nil")
+	}
+	if !strings.Contains(err.Error(), "PR #203") {
+		t.Errorf("expected error to mention PR #203, got %v", err)
 	}
 
 	// 201: pass (merged)
-	// 202: veto (skipped)
-	// 203: review error (skipped gracefully)
+	// 202: veto (skipped, labeled)
+	// 203: review error (not merged, not labeled, reported as error)
 	// 204: diff error (skipped gracefully)
 	expectedMerged := []int{201}
 	if !slices.Equal(runner.mergedPRs, expectedMerged) {
@@ -1134,6 +1137,167 @@ func TestGeminiReviewerHTTP(t *testing.T) {
 		_, _, err := reviewer.ReviewPR(context.Background(), pr, "")
 		if err == nil {
 			t.Fatal("expected error for unknown field in review report, got nil")
+		}
+	})
+
+	t.Run("concatenates multiple non-thought text parts and skips thought parts", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [
+					{
+						"finishReason": "STOP",
+						"content": {
+							"parts": [
+								{"text": "internal reasoning", "thought": true},
+								{"text": "{\"risk_level\": \"LOW\", \"summary\": \"part"},
+								{"text": " merged\", \"findings\": []}"}
+							]
+						}
+					}
+				]
+			}`))
+		}))
+		defer server.Close()
+
+		reviewer := &GeminiReviewer{
+			APIKey:     "test-api-key",
+			Model:      "gemini-helium",
+			BaseURL:    server.URL,
+			HTTPClient: server.Client(),
+		}
+
+		veto, reason, err := reviewer.ReviewPR(context.Background(), PullRequest{Number: 10}, "")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if veto {
+			t.Errorf("expected veto false, got true")
+		}
+		if reason != "part merged" {
+			t.Errorf("expected reason 'part merged', got %q", reason)
+		}
+	})
+
+	t.Run("fails closed when finishReason is not STOP and reports usage metadata", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [
+					{
+						"finishReason": "MAX_TOKENS",
+						"content": {
+							"parts": [
+								{"text": "{\"risk_level\": \"LOW\", \"summary\": \"cut"}
+							]
+						}
+					}
+				],
+				"usageMetadata": {
+					"promptTokenCount": 120,
+					"candidatesTokenCount": 250,
+					"thoughtsTokenCount": 1800,
+					"totalTokenCount": 2170
+				}
+			}`))
+		}))
+		defer server.Close()
+
+		reviewer := &GeminiReviewer{
+			APIKey:     "test-api-key",
+			Model:      "gemini-helium",
+			BaseURL:    server.URL,
+			HTTPClient: server.Client(),
+		}
+
+		_, _, err := reviewer.ReviewPR(context.Background(), PullRequest{Number: 11}, "")
+		if err == nil {
+			t.Fatal("expected error for non-STOP finishReason, got nil")
+		}
+		for _, want := range []string{"MAX_TOKENS", "thoughts=1800", "candidates=250"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("expected error to contain %q, got %v", want, err)
+			}
+		}
+	})
+
+	t.Run("fails closed when only thought parts are returned", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [
+					{
+						"finishReason": "STOP",
+						"content": {
+							"parts": [
+								{"text": "thinking only", "thought": true}
+							]
+						}
+					}
+				]
+			}`))
+		}))
+		defer server.Close()
+
+		reviewer := &GeminiReviewer{
+			APIKey:     "test-api-key",
+			Model:      "gemini-helium",
+			BaseURL:    server.URL,
+			HTTPClient: server.Client(),
+		}
+
+		_, _, err := reviewer.ReviewPR(context.Background(), PullRequest{Number: 12}, "")
+		if err == nil {
+			t.Fatal("expected error when only thought parts are returned, got nil")
+		}
+		if !strings.Contains(err.Error(), "no text content parts") {
+			t.Errorf("expected error to mention no text content parts, got %v", err)
+		}
+	})
+
+	t.Run("includes finishReason and usage metadata on truncated json parse error", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"candidates": [
+					{
+						"finishReason": "STOP",
+						"content": {
+							"parts": [
+								{"text": "{\"risk_level\": \"LOW\", \"summary\": \"cut"}
+							]
+						}
+					}
+				],
+				"usageMetadata": {
+					"promptTokenCount": 100,
+					"candidatesTokenCount": 200,
+					"thoughtsTokenCount": 300,
+					"totalTokenCount": 600
+				}
+			}`))
+		}))
+		defer server.Close()
+
+		reviewer := &GeminiReviewer{
+			APIKey:     "test-api-key",
+			Model:      "gemini-helium",
+			BaseURL:    server.URL,
+			HTTPClient: server.Client(),
+		}
+
+		_, _, err := reviewer.ReviewPR(context.Background(), PullRequest{Number: 13}, "")
+		if err == nil {
+			t.Fatal("expected parse error for truncated json, got nil")
+		}
+		for _, want := range []string{"finishReason=STOP", "thoughts=300", "total=600"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("expected error to contain %q, got %v", want, err)
+			}
 		}
 	})
 }

@@ -1657,15 +1657,33 @@ type geminiRequest struct {
 	GenerationConfig  geminiGenerationConfig `json:"generationConfig"`
 }
 
+type geminiUsageMetadata struct {
+	PromptTokenCount     int `json:"promptTokenCount,omitempty"`
+	CandidatesTokenCount int `json:"candidatesTokenCount,omitempty"`
+	ThoughtsTokenCount   int `json:"thoughtsTokenCount,omitempty"`
+	TotalTokenCount      int `json:"totalTokenCount,omitempty"`
+}
+
+func formatGeminiUsage(u *geminiUsageMetadata) string {
+	if u == nil {
+		return ""
+	}
+	return fmt.Sprintf("prompt=%d, candidates=%d, thoughts=%d, total=%d",
+		u.PromptTokenCount, u.CandidatesTokenCount, u.ThoughtsTokenCount, u.TotalTokenCount)
+}
+
 type geminiResponse struct {
 	Candidates []struct {
-		Content struct {
+		FinishReason string `json:"finishReason,omitempty"`
+		Content      struct {
 			Parts []struct {
-				Text string `json:"text"`
+				Text    string `json:"text"`
+				Thought bool   `json:"thought,omitempty"`
 			} `json:"parts"`
 		} `json:"content"`
 	} `json:"candidates"`
-	Error *struct {
+	UsageMetadata *geminiUsageMetadata `json:"usageMetadata,omitempty"`
+	Error         *struct {
 		Message string `json:"message"`
 		Code    int    `json:"code"`
 	} `json:"error,omitempty"`
@@ -1879,9 +1897,43 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 		return false, "", errors.New("gemini api returned no candidates or content parts")
 	}
 
-	responseText := geminiResp.Candidates[0].Content.Parts[0].Text
+	candidate := geminiResp.Candidates[0]
+	metaParts := make([]string, 0, 2)
+	if candidate.FinishReason != "" {
+		metaParts = append(metaParts, "finishReason="+candidate.FinishReason)
+	}
+	if usage := formatGeminiUsage(geminiResp.UsageMetadata); usage != "" {
+		metaParts = append(metaParts, usage)
+	}
+	respMeta := strings.Join(metaParts, ", ")
+
+	// Fail closed when the model did not finish normally (e.g. MAX_TOKENS or SAFETY),
+	// so truncated JSON is reported with its real stop reason and token counts.
+	if candidate.FinishReason != "" && candidate.FinishReason != "STOP" {
+		return false, "", fmt.Errorf("gemini api finished with unexpected reason (%s)", respMeta)
+	}
+
+	// Skip thought parts and join all remaining text parts so multi-part JSON is not truncated.
+	var textBuilder strings.Builder
+	for _, part := range candidate.Content.Parts {
+		if part.Thought || part.Text == "" {
+			continue
+		}
+		textBuilder.WriteString(part.Text)
+	}
+	responseText := textBuilder.String()
+	if responseText == "" {
+		if respMeta != "" {
+			return false, "", fmt.Errorf("gemini api returned no text content parts (%s)", respMeta)
+		}
+		return false, "", errors.New("gemini api returned no text content parts")
+	}
+
 	var report geminiReviewReport
 	if err := json.Unmarshal([]byte(responseText), &report, json.RejectUnknownMembers(true)); err != nil {
+		if respMeta != "" {
+			return false, "", fmt.Errorf("failed to parse review report json (%s, %q): %w", respMeta, responseText, err)
+		}
 		return false, "", fmt.Errorf("failed to parse review report json (%q): %w", responseText, err)
 	}
 
@@ -2702,6 +2754,16 @@ func applyPlan(ctx context.Context, cfg *Config, runner CommandRunner, plan *Exe
 	return summaries
 }
 
+func collectLLMVetoErrors(results []PRSummaryResult) []string {
+	var errs []string
+	for _, r := range results {
+		if r.Source == SourceLLMVeto && r.Action == ActionSkipped && strings.HasPrefix(r.Reason, "LLM veto failed:") {
+			errs = append(errs, fmt.Sprintf("PR #%d: %s", r.Number, r.Reason))
+		}
+	}
+	return errs
+}
+
 func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LLMReviewer, vulnScanner VulnerabilityScanner, meta workflowmeta.Metadata) error {
 	plan, err := planExecution(ctx, cfg, runner, reviewer, vulnScanner, meta)
 	if err != nil {
@@ -2710,6 +2772,9 @@ func execute(ctx context.Context, cfg *Config, runner CommandRunner, reviewer LL
 
 	summaries := applyPlan(ctx, cfg, runner, plan, meta)
 	writeStepSummary(summaries, meta)
+	if errs := collectLLMVetoErrors(summaries); len(errs) > 0 {
+		return fmt.Errorf("LLM veto failed for %d PR(s): %s", len(errs), strings.Join(errs, "; "))
+	}
 	return nil
 }
 
@@ -2770,6 +2835,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		if !hasActions {
 			writeStepSummary(plan.Results, meta)
+		}
+		if errs := collectLLMVetoErrors(plan.Results); len(errs) > 0 {
+			return fmt.Errorf("LLM veto failed for %d PR(s): %s", len(errs), strings.Join(errs, "; "))
 		}
 		return nil
 	}
