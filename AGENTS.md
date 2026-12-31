@@ -17,6 +17,7 @@
 - `NOTES.md`: Repository-wide topics; separate desired requirements and priorities in upper sections from current choices driven by technical constraints in lower sections.
 - `AGENTS.md`: Maintainer preferences and common LLM pitfalls; keep every item concise.
 - When changing workflow steps, trust boundaries, or package dependencies, update the matching Mermaid diagrams in `docs/architecture.md` and `pkgs/<name>/README.md` in the same change.
+- When adding a recommended caller input, changing caller requirements, or introducing a new reusable workflow, add or update the matching rule in `pkgs/doctor` in the same change.
 
 ## Ecosystem & Language Priorities
 

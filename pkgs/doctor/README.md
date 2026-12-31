@@ -1,0 +1,48 @@
+# doctor
+
+Check caller repositories against `kachick/workflows` best practices and recent workflow recommendations.
+
+## Motivation
+
+`ghadiag` catches broken syntax, missing required inputs, and permission mismatches, but optional improvements (such as scoping bot secrets with `with.environment`, setting `fail-on-go-sum-change: true`, or adding schedule timezones) stay silent unless callers inspect recent commits in `kachick/workflows`.
+
+`doctor` encodes those recommendations as rules in one CLI so humans and agents can check any caller repository with a single command instead of reading commit history.
+
+## Usage
+
+Run offline static checks against a caller repository:
+
+```console
+nix run github:kachick/workflows#doctor -- .
+```
+
+Include read-only GitHub API checks (verifies that referenced environments exist, have deployment branch policies, define referenced secrets, and have no leftover repository secrets):
+
+```console
+nix run github:kachick/workflows#doctor -- --check-github .
+```
+
+Exit non-zero on warnings as well as errors (or output JSON):
+
+```console
+nix run github:kachick/workflows#doctor -- --strict --format json .
+```
+
+## Rules
+
+| Rule                                  | Severity | Target                         | Meaning                                                                   |
+| :------------------------------------ | :------- | :----------------------------- | :------------------------------------------------------------------------ |
+| `dangerous-trigger`                   | `error`  | all callers                    | Rejects `pull_request_target` and `workflow_run` triggers                 |
+| `unknown-reusable-workflow`           | `error`  | all callers                    | Flags references to nonexistent `reusable-*.yml` files                    |
+| `automerge-missing-read-permissions`  | `error`  | `automerge`                    | Requires `pull-requests`, `checks`, and `statuses` read permissions       |
+| `automerge-llm-veto-missing-secret`   | `error`  | `automerge`                    | Requires `secrets.GEMINI_API_KEY` when `with.llm-veto: true`              |
+| `automerge-missing-environment`       | `warn`   | `automerge`                    | Recommends scoping secrets via a `main`-only GitHub Environment           |
+| `automerge-pull-request-trigger`      | `warn`   | `automerge`                    | Warns against running `automerge` on `pull_request` events                |
+| `bump-missing-environment`            | `warn`   | `bump-flake-lock`              | Recommends scoping `APP_PRIVATE_KEY` via a `main`-only GitHub Environment |
+| `bump-missing-fail-on-go-sum-change`  | `warn`   | `bump-flake-lock`              | Recommends `fail-on-go-sum-change: true` when `go.sum` exists in the repo |
+| `missing-concurrency`                 | `warn`   | `automerge`, `bump-flake-lock` | Recommends a `concurrency` group to avoid overlapping runs                |
+| `schedule-missing-timezone`           | `info`   | `automerge`, `bump-flake-lock` | Recommends an explicit `timezone` on `on.schedule` entries                |
+| `github-environment-missing`          | `error`  | `--check-github`               | Referenced `with.environment` does not exist on GitHub                    |
+| `github-environment-no-branch-policy` | `warn`   | `--check-github`               | Environment has no deployment branch policy                               |
+| `github-environment-secret-missing`   | `error`  | `--check-github`               | Secret referenced by the job is missing from the environment              |
+| `github-repo-secret-leftover`         | `warn`   | `--check-github`               | Secret still exists at repository scope after moving to an environment    |

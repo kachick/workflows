@@ -81,6 +81,7 @@ flowchart LR
     minimize["pkgs/minimize-pr-comments"]
     nixdiff["pkgs/nix-diff-closures"]
     cachixpin["pkgs/cachixpin"]
+    doctor["pkgs/doctor"]
     schedule["pkgs/recommend-schedule"]
     syncgo["pkgs/sync-go-version"]
     wflint["cmd/workflowlint"]
@@ -131,6 +132,7 @@ Each workflow package documents its own control flow and guardrails:
 - [betterleaks](../pkgs/betterleaks/README.md)
 - [bump-flake-lock](../pkgs/bump-flake-lock/README.md)
 - [cleanup-ghcr](../pkgs/cleanup-ghcr/README.md)
+- [doctor](../pkgs/doctor/README.md)
 - [minimize-pr-comments](../pkgs/minimize-pr-comments/README.md)
 - [nix-diff-closures](../pkgs/nix-diff-closures/README.md)
 - [sync-go-version](../pkgs/sync-go-version/README.md)

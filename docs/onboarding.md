@@ -59,6 +59,18 @@ nix run github:kachick/workflows#recommend-schedule -- --workflow bump-flake-loc
 nix run github:kachick/workflows#recommend-schedule -- --workflow automerge kachick/workflows
 ```
 
+## Check Caller Repositories (`doctor`)
+
+Use [`doctor`](../pkgs/doctor/README.md) when onboarding or catching up with new workflow recommendations (such as scoping secrets to a `main`-only GitHub Environment or enabling `fail-on-go-sum-change`):
+
+```console
+# Offline static checks for .github/workflows/*.yml
+nix run github:kachick/workflows#doctor -- .
+
+# Include read-only GitHub Environment and secret scope checks
+nix run github:kachick/workflows#doctor -- --check-github .
+```
+
 ## Repository Layout
 
 - `.github/workflows/`: Reusable workflows (`workflow_call`) and repository CI
