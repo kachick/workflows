@@ -34,7 +34,8 @@
 ### Restrict and pin external GitHub Actions
 
 - Allow external actions only from `kachick/`, `actions/`, and `NixOS/`.
-- Actions are currently pinned to commit SHAs. Plan to introduce https://github.com/github/gh-actions-lock in the future.
+- Pin external actions and their transitive dependencies in `.github/workflows/actions.lock` with [gh-actions-lock](https://github.com/github/gh-actions-lock), verified locally in `task lint` (`--verify-local`) and against GitHub in CI (`--verify`).
+- Keep `.github/workflows/actions.lock` updated via Renovate (which runs `gh actions-lock` automatically when updating actions).
 
 ### Minimal tooling
 

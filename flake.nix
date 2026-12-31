@@ -72,6 +72,7 @@
                 shellcheck
                 zizmor
                 osv-scanner
+                gh-actions-lock
               ]
             );
           };
