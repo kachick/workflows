@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kachick/workflows/internal/leakcheck"
+	"github.com/kachick/workflows/internal/workflowmeta"
 )
 
 type fakeCall struct {
@@ -114,6 +115,7 @@ func TestPlanUpdateNoChanges(t *testing.T) {
 }
 
 func TestPlanUpdateSuccess(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "false")
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	runner := &fakeRunner{
 		outputs: map[string][]string{
@@ -172,6 +174,7 @@ func TestPlanUpdateSuccess(t *testing.T) {
 }
 
 func TestPlanUpdateStopsOnLeak(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "false")
 	runner := &fakeRunner{
 		outputs: map[string][]string{
 			"git rev-parse --abbrev-ref HEAD": {"main"},
@@ -276,4 +279,31 @@ func TestReadWritePlanFileRejectsUnknownMembers(t *testing.T) {
 	if *got != *orig {
 		t.Errorf("round-trip mismatch: got %+v, want %+v", *got, *orig)
 	}
+}
+
+func TestBuildMessagesCI(t *testing.T) {
+	t.Run("rejects incomplete workflow metadata in CI", func(t *testing.T) {
+		_, _, _, err := buildMessages("2.0.3", "2.0.4", workflowmeta.Metadata{}, true)
+		if err == nil {
+			t.Fatal("expected error for incomplete CI metadata, got nil")
+		}
+	})
+
+	t.Run("includes provenance link when CI metadata is complete", func(t *testing.T) {
+		meta := workflowmeta.Metadata{
+			ServerURL:          "https://github.com",
+			Repository:         "kachick/workflows",
+			RunID:              "12345",
+			WorkflowRepository: "kachick/workflows",
+			WorkflowSHA:        "0123456789abcdef0123456789abcdef01234567",
+			WorkflowFilePath:   ".github/workflows/update-betterleaks.yml",
+		}
+		_, _, body, err := buildMessages("2.0.3", "2.0.4", meta, true)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !strings.Contains(body, "https://github.com/kachick/workflows/actions/runs/12345") {
+			t.Errorf("expected run provenance link in body, got %q", body)
+		}
+	})
 }

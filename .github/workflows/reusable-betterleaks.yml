@@ -55,4 +55,10 @@ jobs:
 
           nix build --out-link "${RUNNER_TEMP}/betterleaks-pkg" "${FLAKE_REF}#betterleaks"
           "${RUNNER_TEMP}/betterleaks-pkg/bin/betterleaks" version
-          "${RUNNER_TEMP}/betterleaks-pkg/bin/betterleaks" git . --include=commit-messages --redact
+          # Include commit/tag messages and notes beyond default history; omit merges because v2
+          # intentionally skips repeated branch patches on merge commits (which can clash with git.sha filters).
+          "${RUNNER_TEMP}/betterleaks-pkg/bin/betterleaks" git . \
+            --include=commit-messages,tag-messages,notes \
+            --validate=false \
+            --analyze=false \
+            --redact

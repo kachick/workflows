@@ -36,4 +36,4 @@ tasks:
       - osv-scanner scan --no-call-analysis=go -r .
   scan-secrets:
     cmds:
-      - betterleaks git . --include=commit-messages --ignore-file .betterleaksignore
+      - betterleaks git . --include=commit-messages,tag-messages,notes --validate=false --analyze=false --ignore-file .betterleaksignore

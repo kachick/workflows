@@ -102,12 +102,13 @@ func TestBetterleaksChecker(t *testing.T) {
 	})
 
 	t.Run("detects secret pattern and redacts value from error", func(t *testing.T) {
-		// Use dummy GitHub PAT pattern documented in upstream docs
+		// Use dummy GitHub PAT pattern documented in upstream docs, with an inline allow marker
+		// to verify --no-allow-signatures prevents untrusted text from bypassing detection.
 		rawSecret := "ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5"
-		dummyToken := "GITHUB_TOKEN=" + rawSecret
+		dummyToken := "GITHUB_TOKEN=" + rawSecret + " # betterleaks:allow"
 
-		// Ensure inherited provider and config env vars neither trigger network calls
-		// nor weaken pre-flight scanning with repository-local filter overrides.
+		// Ensure inherited provider, config, ignore, and empty HMAC key env vars neither
+		// trigger network calls nor weaken/break pre-flight scanning.
 		allowConfig := filepath.Join(t.TempDir(), "allow.toml")
 		configBody := "minVersion = \"2.0.0\"\nfilter = 'finding[\"secret\"] == \"" + rawSecret + "\"'\n[extend]\nuseDefault = true\n"
 		if err := os.WriteFile(allowConfig, []byte(configBody), 0o600); err != nil {
@@ -123,6 +124,7 @@ func TestBetterleaksChecker(t *testing.T) {
 		t.Setenv("BETTERLEAKS_CONFIG", allowConfig)
 		t.Setenv("BETTERLEAKS_CONFIG_TOML", configBody)
 		t.Setenv("BETTERLEAKS_IGNORE_FILE", ignoreFile)
+		t.Setenv("BETTERLEAKS_FINGERPRINT_HMAC_KEY", "")
 
 		err := checker.Check(ctx, dummyToken)
 		if err == nil {

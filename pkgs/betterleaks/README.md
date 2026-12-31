@@ -11,7 +11,7 @@ flowchart TD
   Nix["NixOS/nix-installer-action (kachick.cachix.org)"]
   Build["nix build FLAKE_REF#betterleaks"]
   Version["betterleaks version"]
-  Scan["betterleaks git . --include=commit-messages --redact"]
+  Scan["betterleaks git . --include=commit-messages,tag-messages,notes --validate=false --analyze=false --redact"]
 
   Start --> Checkout --> Nix --> Build --> Version --> Scan
 ```

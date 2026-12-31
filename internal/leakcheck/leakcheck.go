@@ -24,15 +24,13 @@ type BetterleaksChecker struct {
 	Command string
 }
 
-// sanitizeEnv strips betterleaks config and ignore overrides so pre-flight scans
-// always run with embedded default rules (fail-closed) even when a caller sets
-// repository-specific BETTERLEAKS_CONFIG in .envrc or CI.
+// sanitizeEnv strips all BETTERLEAKS_* environment overrides (config, ignore file,
+// HMAC key, provider flags) so pre-flight scans always run with embedded default rules
+// and never fail on caller-supplied environment settings such as an empty HMAC key.
 func sanitizeEnv(env []string) []string {
 	filtered := make([]string, 0, len(env))
 	for _, entry := range env {
-		if strings.HasPrefix(entry, "BETTERLEAKS_CONFIG=") ||
-			strings.HasPrefix(entry, "BETTERLEAKS_CONFIG_TOML=") ||
-			strings.HasPrefix(entry, "BETTERLEAKS_IGNORE_FILE=") {
+		if strings.HasPrefix(entry, "BETTERLEAKS_") {
 			continue
 		}
 		filtered = append(filtered, entry)
@@ -56,10 +54,11 @@ func (c *BetterleaksChecker) Check(ctx context.Context, input string) error {
 		return fmt.Errorf("%w: %s", ErrScannerNotFound, bin)
 	}
 
-	// Pass --validate=false and --analyze=false so inherited environment variables
-	// never trigger provider network requests during pre-flight scans.
-	// Pass --redact so out.String() never includes raw secret values in CI error logs.
-	cmd := exec.CommandContext(ctx, execPath, "stdin", "--no-banner", "--validate=false", "--analyze=false", "--redact")
+	// Pass --no-allow-signatures so input text containing betterleaks:allow or gitleaks:allow
+	// markers cannot bypass pre-flight leak checks.
+	// Pass --validate=false and --analyze=false to guarantee detection-only scanning without
+	// provider network requests, and --redact so error logs never print raw secret values.
+	cmd := exec.CommandContext(ctx, execPath, "stdin", "--no-banner", "--no-allow-signatures", "--validate=false", "--analyze=false", "--redact")
 	cmd.Env = sanitizeEnv(os.Environ())
 	cmd.Stdin = strings.NewReader(input)
 	var out bytes.Buffer
