@@ -60,20 +60,23 @@ See [`.agents/skills/rollout-workflows/SKILL.md`](../../.agents/skills/rollout-w
 
 ## Rules
 
-| Rule                                  | Severity | Target                         | Meaning                                                                   |
-| :------------------------------------ | :------- | :----------------------------- | :------------------------------------------------------------------------ |
-| `dangerous-trigger`                   | `error`  | all callers                    | Rejects `pull_request_target` and `workflow_run` triggers                 |
-| `unknown-reusable-workflow`           | `error`  | all callers                    | Flags references to nonexistent `reusable-*.yml` files                    |
-| `automerge-missing-read-permissions`  | `error`  | `automerge`                    | Requires `pull-requests`, `checks`, and `statuses` read permissions       |
-| `automerge-llm-veto-missing-secret`   | `error`  | `automerge`                    | Requires `secrets.GEMINI_API_KEY` when `with.llm-veto: true`              |
-| `automerge-missing-environment`       | `warn`   | `automerge`                    | Recommends scoping secrets via a `main`-only GitHub Environment           |
-| `automerge-pull-request-trigger`      | `warn`   | `automerge`                    | Warns against running `automerge` on `pull_request` events                |
-| `betterleaks-removed-version-input`   | `error`  | `betterleaks`                  | Flags removed `with.betterleaks-version` input after Nix v2 migration     |
-| `bump-missing-environment`            | `warn`   | `bump-flake-lock`              | Recommends scoping `APP_PRIVATE_KEY` via a `main`-only GitHub Environment |
-| `bump-missing-fail-on-go-sum-change`  | `warn`   | `bump-flake-lock`              | Recommends `fail-on-go-sum-change: true` when `go.sum` exists in the repo |
-| `missing-concurrency`                 | `warn`   | `automerge`, `bump-flake-lock` | Recommends a `concurrency` group to avoid overlapping runs                |
-| `schedule-missing-timezone`           | `info`   | `automerge`, `bump-flake-lock` | Recommends an explicit `timezone` on `on.schedule` entries                |
-| `github-environment-missing`          | `error`  | `--check-github`               | Referenced `with.environment` does not exist on GitHub                    |
-| `github-environment-no-branch-policy` | `warn`   | `--check-github`               | Environment has no deployment branch policy                               |
-| `github-environment-secret-missing`   | `error`  | `--check-github`               | Secret referenced by the job is missing from the environment              |
-| `github-repo-secret-leftover`         | `warn`   | `--check-github`               | Secret still exists at repository scope after moving to an environment    |
+| Rule                                  | Severity | Target                         | Meaning                                                                    |
+| :------------------------------------ | :------- | :----------------------------- | :------------------------------------------------------------------------- |
+| `dangerous-trigger`                   | `error`  | all callers                    | Rejects `pull_request_target` and `workflow_run` triggers                  |
+| `unknown-reusable-workflow`           | `error`  | all callers                    | Flags references to nonexistent `reusable-*.yml` files                     |
+| `automerge-missing-read-permissions`  | `error`  | `automerge`                    | Requires `pull-requests`, `checks`, and `statuses` read permissions        |
+| `automerge-llm-veto-missing-secret`   | `error`  | `automerge`                    | Requires `secrets.GEMINI_API_KEY` when `with.llm-veto: true`               |
+| `automerge-missing-environment`       | `warn`   | `automerge`                    | Recommends scoping secrets via a `main`-only GitHub Environment            |
+| `automerge-pull-request-trigger`      | `warn`   | `automerge`                    | Warns against running `automerge` on `pull_request` events                 |
+| `betterleaks-removed-version-input`   | `error`  | `betterleaks`                  | Flags removed `with.betterleaks-version` input after Nix v2 migration      |
+| `betterleaks-legacy-allowlist`        | `error`  | `betterleaks`                  | Flags removed v1 `[allowlist]` syntax in `.betterleaks.toml`               |
+| `betterleaks-missing-config-path`     | `warn`   | `betterleaks`                  | Warns when `.betterleaks.toml` exists without explicit `with.config-path`  |
+| `betterleaks-missing-ignore-file`     | `warn`   | `betterleaks`                  | Warns when `.betterleaksignore` exists without explicit `with.ignore-file` |
+| `bump-missing-environment`            | `warn`   | `bump-flake-lock`              | Recommends scoping `APP_PRIVATE_KEY` via a `main`-only GitHub Environment  |
+| `bump-missing-fail-on-go-sum-change`  | `warn`   | `bump-flake-lock`              | Recommends `fail-on-go-sum-change: true` when `go.sum` exists in the repo  |
+| `missing-concurrency`                 | `warn`   | `automerge`, `bump-flake-lock` | Recommends a `concurrency` group to avoid overlapping runs                 |
+| `schedule-missing-timezone`           | `info`   | `automerge`, `bump-flake-lock` | Recommends an explicit `timezone` on `on.schedule` entries                 |
+| `github-environment-missing`          | `error`  | `--check-github`               | Referenced `with.environment` does not exist on GitHub                     |
+| `github-environment-no-branch-policy` | `warn`   | `--check-github`               | Environment has no deployment branch policy                                |
+| `github-environment-secret-missing`   | `error`  | `--check-github`               | Secret referenced by the job is missing from the environment               |
+| `github-repo-secret-leftover`         | `warn`   | `--check-github`               | Secret still exists at repository scope after moving to an environment     |

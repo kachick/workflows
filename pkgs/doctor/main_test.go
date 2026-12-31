@@ -239,6 +239,60 @@ jobs:
 	}
 }
 
+func TestScanRepoBetterleaksV2ConfigChecks(t *testing.T) {
+	dir := t.TempDir()
+	writeTempFile(t, dir, ".betterleaks.toml", "[extend]\nuseDefault = true\n\n[allowlist]\npaths = [\"^dist/\"]\n")
+	writeTempFile(t, dir, ".betterleaksignore", "deadbeef\n")
+	writeTempFile(t, dir, ".github/workflows/betterleaks.yml", `name: Betterleaks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  betterleaks:
+    uses: kachick/workflows/.github/workflows/reusable-betterleaks.yml@main
+`)
+
+	res, err := scanRepo(dir)
+	if err != nil {
+		t.Fatalf("scanRepo error: %v", err)
+	}
+	var got []string
+	for _, f := range res.Findings {
+		got = append(got, f.Rule)
+	}
+	for _, want := range []string{
+		"betterleaks-missing-config-path",
+		"betterleaks-missing-ignore-file",
+		"betterleaks-legacy-allowlist",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("expected rule %q in findings, got %v", want, got)
+		}
+	}
+
+	// Migrating to v2 filter + passing both inputs clears all findings.
+	writeTempFile(t, dir, ".betterleaks.toml", "filter = '''attributes[\"path\"] startsWith \"dist/\"'''\n[extend]\nuseDefault = true\n")
+	writeTempFile(t, dir, ".github/workflows/betterleaks.yml", `name: Betterleaks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  betterleaks:
+    uses: kachick/workflows/.github/workflows/reusable-betterleaks.yml@main
+    with:
+      config-path: '.betterleaks.toml'
+      ignore-file: '.betterleaksignore'
+`)
+
+	res, err = scanRepo(dir)
+	if err != nil {
+		t.Fatalf("scanRepo after fix error: %v", err)
+	}
+	if len(res.Findings) != 0 {
+		t.Fatalf("expected 0 findings after v2 migration, got %+v", res.Findings)
+	}
+}
+
 func TestScanRepoSecretsInheritAndJobPermissions(t *testing.T) {
 	dir := t.TempDir()
 	writeTempFile(t, dir, ".github/workflows/automerge.yml", `name: Automerge

@@ -225,7 +225,7 @@ func scanRepo(repoRoot string) (*scanResult, error) {
 				needsScheduleChecks = true
 				checkAutomergeJob(doc, job, result)
 			case "betterleaks":
-				checkBetterleaksJob(doc, job, result)
+				checkBetterleaksJob(repoRoot, doc, job, result)
 			case "bump-flake-lock":
 				needsScheduleChecks = true
 				checkBumpFlakeLockJob(doc, job, repoHasGoSum, result)
@@ -371,7 +371,26 @@ func checkAutomergeJob(doc *workflowDoc, job *jobDef, result *scanResult) {
 	}
 }
 
-func checkBetterleaksJob(doc *workflowDoc, job *jobDef, result *scanResult) {
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func hasLegacyBetterleaksAllowlist(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for rawLine := range strings.SplitSeq(string(data), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "[allowlist]" || line == "[[allowlists]]" || strings.HasPrefix(line, "[allowlist.") || strings.HasPrefix(line, "[[allowlists.") {
+			return true
+		}
+	}
+	return false
+}
+
+func checkBetterleaksJob(repoRoot string, doc *workflowDoc, job *jobDef, result *scanResult) {
 	if kv, ok := job.With["betterleaks-version"]; ok {
 		result.Findings = append(result.Findings, finding{
 			Rule:     "betterleaks-removed-version-input",
@@ -381,6 +400,60 @@ func checkBetterleaksJob(doc *workflowDoc, job *jobDef, result *scanResult) {
 			Job:      job.ID,
 			Message:  "reusable-betterleaks job passes removed `with.betterleaks-version` input",
 			Hint:     "Remove `betterleaks-version`; reusable-betterleaks now uses the Nix-built betterleaks v2 package from kachick/workflows.",
+		})
+	}
+
+	configPathKV, hasConfigPath := job.With["config-path"]
+	configPathVal := strings.TrimSpace(configPathKV.Value)
+	rootConfig := filepath.Join(repoRoot, ".betterleaks.toml")
+	if (!hasConfigPath || configPathVal == "") && fileExists(rootConfig) {
+		result.Findings = append(result.Findings, finding{
+			Rule:     "betterleaks-missing-config-path",
+			Severity: severityWarn,
+			File:     doc.File,
+			Line:     job.Line,
+			Job:      job.ID,
+			Message:  "repository has `.betterleaks.toml`, but reusable-betterleaks job does not set `with.config-path`",
+			Hint:     "betterleaks v2 no longer auto-loads `.betterleaks.toml`; pass `config-path: '.betterleaks.toml'` or migrate to `.betterleaksignore`.",
+		})
+	}
+
+	ignoreFileKV, hasIgnoreFile := job.With["ignore-file"]
+	if (!hasIgnoreFile || strings.TrimSpace(ignoreFileKV.Value) == "") && fileExists(filepath.Join(repoRoot, ".betterleaksignore")) {
+		result.Findings = append(result.Findings, finding{
+			Rule:     "betterleaks-missing-ignore-file",
+			Severity: severityWarn,
+			File:     doc.File,
+			Line:     job.Line,
+			Job:      job.ID,
+			Message:  "repository has `.betterleaksignore`, but reusable-betterleaks job does not set `with.ignore-file`",
+			Hint:     "betterleaks v2 no longer auto-loads `.betterleaksignore`; pass `ignore-file: '.betterleaksignore'`.",
+		})
+	}
+
+	checkConfigRel := ""
+	checkConfigAbs := ""
+	checkLine := job.Line
+	if hasConfigPath && configPathVal != "" {
+		cleanRel := filepath.Clean(configPathVal)
+		if !filepath.IsAbs(cleanRel) && cleanRel != ".." && !strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+			checkConfigRel = filepath.ToSlash(cleanRel)
+			checkConfigAbs = filepath.Join(repoRoot, cleanRel)
+			checkLine = configPathKV.Line
+		}
+	} else if fileExists(rootConfig) {
+		checkConfigRel = ".betterleaks.toml"
+		checkConfigAbs = rootConfig
+	}
+	if checkConfigAbs != "" && hasLegacyBetterleaksAllowlist(checkConfigAbs) {
+		result.Findings = append(result.Findings, finding{
+			Rule:     "betterleaks-legacy-allowlist",
+			Severity: severityError,
+			File:     doc.File,
+			Line:     checkLine,
+			Job:      job.ID,
+			Message:  fmt.Sprintf("betterleaks config %q uses removed v1 `[allowlist]` syntax", checkConfigRel),
+			Hint:     "Migrate `[allowlist]` to a top-level v2 `filter` expression or value-based SHA-256 fingerprints in `.betterleaksignore`.",
 		})
 	}
 }
