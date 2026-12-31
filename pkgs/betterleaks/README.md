@@ -45,5 +45,5 @@ jobs:
   - `cachixpin` pushes and pins `packages.<system>.betterleaks` on `kachick.cachix.org` so caller jobs fetch pre-built store paths without rebuilding from source on every run.
 - **Catch new leak patterns faster than monthly caller bumps**:
   - Caller repository flakes typically update only once a month (for example, via `bump-flake-lock`), while secret detection rules update more frequently upstream.
-  - Until [NixOS/nixpkgs#603118](https://github.com/NixOS/nixpkgs/pull/603118) is merged, `pkgs/betterleaks/package.nix` packages betterleaks v2 locally and `.github/workflows/update-betterleaks.yml` checks for new releases daily via `nix-update`.
+  - Until [NixOS/nixpkgs#603118](https://github.com/NixOS/nixpkgs/pull/603118) is merged, `pkgs/betterleaks/package.nix` packages betterleaks v2 locally and `.github/workflows/update-betterleaks.yml` checks for new releases daily via `nix-update` (with a 3-day minimum release age).
   - Once the upstream nixpkgs PR is merged, this local package and its update workflow can be dropped in favor of `pkgs.betterleaks`.

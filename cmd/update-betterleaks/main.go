@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kachick/workflows/internal/leakcheck"
 	"github.com/kachick/workflows/internal/workflowmeta"
@@ -23,16 +24,19 @@ const (
 	ModePlan  = "plan"
 	ModeApply = "apply"
 
-	packageAttr     = "betterleaks"
-	packageFilePath = "pkgs/betterleaks/package.nix"
+	packageAttr          = "betterleaks"
+	packageFilePath      = "pkgs/betterleaks/package.nix"
+	upstreamReleasesPath = "repos/betterleaks/betterleaks/releases?per_page=30"
+	defaultMinReleaseAge = 72 * time.Hour
 )
 
 type Config struct {
-	Mode         string
-	PlanFile     string
-	BranchName   string
-	GitUserName  string
-	GitUserEmail string
+	Mode          string
+	PlanFile      string
+	BranchName    string
+	MinReleaseAge time.Duration
+	GitUserName   string
+	GitUserEmail  string
 }
 
 type ExecutionPlan struct {
@@ -109,7 +113,7 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	if cfg.Mode == ModePlan {
-		plan, err := planUpdate(ctx, cfg, runner, checker)
+		plan, err := planUpdate(ctx, cfg, runner, checker, time.Now)
 		if err != nil {
 			return err
 		}
@@ -122,7 +126,7 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	plan, err := planUpdate(ctx, cfg, runner, checker)
+	plan, err := planUpdate(ctx, cfg, runner, checker, time.Now)
 	if err != nil {
 		return err
 	}
@@ -135,6 +139,7 @@ func parseConfig(args []string) (*Config, error) {
 	fs.StringVar(&cfg.Mode, "mode", ModeAll, "Execution mode (all, plan, or apply)")
 	fs.StringVar(&cfg.PlanFile, "plan-file", "", "Path to JSON plan file for plan/apply modes")
 	fs.StringVar(&cfg.BranchName, "branch-name", "bot-update-betterleaks", "Branch name prefix for the pull request")
+	fs.DurationVar(&cfg.MinReleaseAge, "min-release-age", defaultMinReleaseAge, "Minimum age a GitHub release must reach before updating")
 	fs.StringVar(&cfg.GitUserName, "git-user-name", "github-actions[bot]", "Git committer user name")
 	fs.StringVar(&cfg.GitUserEmail, "git-user-email", "41898282+github-actions[bot]@users.noreply.github.com", "Git committer user email")
 
@@ -148,6 +153,9 @@ func parseConfig(args []string) (*Config, error) {
 	}
 	if (cfg.Mode == ModePlan || cfg.Mode == ModeApply) && strings.TrimSpace(cfg.PlanFile) == "" {
 		return nil, fmt.Errorf("--plan-file is required when --mode=%s", cfg.Mode)
+	}
+	if cfg.MinReleaseAge < 0 {
+		return nil, fmt.Errorf("invalid --min-release-age %v: must be non-negative", cfg.MinReleaseAge)
 	}
 	if err := validateBranchName(cfg.BranchName); err != nil {
 		return nil, err
@@ -322,7 +330,109 @@ func readPlanFile(filePath string) (*ExecutionPlan, error) {
 	return &plan, nil
 }
 
-func planUpdate(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker) (*ExecutionPlan, error) {
+type githubRelease struct {
+	TagName     string `json:"tag_name"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+	PublishedAt string `json:"published_at"`
+}
+
+type semver struct {
+	major int
+	minor int
+	patch int
+}
+
+func parseStableSemver(raw string) (semver, bool) {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return semver{}, false
+	}
+	var nums [3]int
+	for i, part := range parts {
+		if part == "" || (len(part) > 1 && part[0] == '0') {
+			return semver{}, false
+		}
+		for j := range len(part) {
+			if part[j] < '0' || part[j] > '9' {
+				return semver{}, false
+			}
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return semver{}, false
+		}
+		nums[i] = n
+	}
+	return semver{major: nums[0], minor: nums[1], patch: nums[2]}, true
+}
+
+func compareSemver(a, b semver) int {
+	if a.major != b.major {
+		if a.major < b.major {
+			return -1
+		}
+		return 1
+	}
+	if a.minor != b.minor {
+		if a.minor < b.minor {
+			return -1
+		}
+		return 1
+	}
+	if a.patch != b.patch {
+		if a.patch < b.patch {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+// selectTargetRelease picks the highest stable release strictly newer than currentVersion
+// whose published_at timestamp is at least minAge old.
+func selectTargetRelease(releases []githubRelease, currentVersion string, now time.Time, minAge time.Duration) (string, []string, error) {
+	cur, ok := parseStableSemver(currentVersion)
+	if !ok {
+		return "", nil, fmt.Errorf("invalid current semver version %q", currentVersion)
+	}
+
+	var (
+		hasBest       bool
+		bestVer       semver
+		bestRaw       string
+		skippedRecent []string
+	)
+	for _, rel := range releases {
+		if rel.Draft || rel.Prerelease {
+			continue
+		}
+		rawVer, hasPrefix := strings.CutPrefix(rel.TagName, "v")
+		if !hasPrefix {
+			continue
+		}
+		cand, ok := parseStableSemver(rawVer)
+		if !ok || compareSemver(cand, cur) <= 0 {
+			continue
+		}
+		publishedAt, err := time.Parse(time.RFC3339, rel.PublishedAt)
+		if err != nil {
+			continue
+		}
+		if now.Sub(publishedAt) < minAge {
+			skippedRecent = append(skippedRecent, rawVer)
+			continue
+		}
+		if !hasBest || compareSemver(cand, bestVer) > 0 {
+			hasBest = true
+			bestVer = cand
+			bestRaw = rawVer
+		}
+	}
+	return bestRaw, skippedRecent, nil
+}
+
+func planUpdate(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker, nowFunc func() time.Time) (*ExecutionPlan, error) {
 	env := gitEnv(cfg)
 
 	initialBranch, _ := runner.Output(ctx, env, "git", "rev-parse", "--abbrev-ref", "HEAD")
@@ -335,12 +445,33 @@ func planUpdate(ctx context.Context, cfg *Config, runner commandRunner, checker 
 		return nil, fmt.Errorf("current %s version is empty", packageAttr)
 	}
 
+	releasesRaw, err := runner.Output(ctx, env, "gh", "api", "-X", "GET", upstreamReleasesPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch upstream releases for %s: %w", packageAttr, err)
+	}
+	var releases []githubRelease
+	if err := json.Unmarshal([]byte(releasesRaw), &releases); err != nil {
+		return nil, fmt.Errorf("failed to parse upstream releases for %s: %w", packageAttr, err)
+	}
+
+	targetVersion, skippedRecent, err := selectTargetRelease(releases, oldVersion, nowFunc(), cfg.MinReleaseAge)
+	if err != nil {
+		return nil, err
+	}
+	if len(skippedRecent) > 0 {
+		fmt.Printf("Skipping release(s) younger than %v: %s\n", cfg.MinReleaseAge, strings.Join(skippedRecent, ", "))
+	}
+	if targetVersion == "" {
+		fmt.Printf("No eligible updates for %s (%s).\n", packageAttr, oldVersion)
+		return &ExecutionPlan{HasChanges: false}, nil
+	}
+
 	if err := runner.Run(ctx, env, "git", "switch", "-C", cfg.BranchName); err != nil {
 		return nil, fmt.Errorf("failed to switch branch to %s: %w", cfg.BranchName, err)
 	}
 
-	if err := runner.Run(ctx, env, "nix-update", "--flake", "--use-github-releases", packageAttr); err != nil {
-		return nil, fmt.Errorf("failed to run nix-update for %s: %w", packageAttr, err)
+	if err := runner.Run(ctx, env, "nix-update", "--flake", "--version="+targetVersion, packageAttr); err != nil {
+		return nil, fmt.Errorf("failed to run nix-update for %s %s: %w", packageAttr, targetVersion, err)
 	}
 
 	statusOut, err := runner.Output(ctx, env, "git", "-c", "core.quotePath=false", "status", "--porcelain=v1", "--untracked-files=all")
@@ -361,6 +492,9 @@ func planUpdate(ctx context.Context, cfg *Config, runner commandRunner, checker 
 		return nil, fmt.Errorf("failed to read updated %s version: %w", packageAttr, err)
 	}
 	newVersion = strings.TrimSpace(newVersion)
+	if newVersion != targetVersion {
+		return nil, fmt.Errorf("updated %s version %q does not match selected release %q", packageAttr, newVersion, targetVersion)
+	}
 
 	if err := runner.Run(ctx, env, "nix", "build", "--no-link", ".#"+packageAttr); err != nil {
 		return nil, fmt.Errorf("failed to build updated %s (%s): %w", packageAttr, newVersion, err)
