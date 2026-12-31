@@ -1591,6 +1591,8 @@ type GeminiReviewer struct {
 const (
 	geminiRetryMaxAttempts = 3
 	geminiRequestTimeout   = 20 * time.Minute
+	// Generous cap to stop runaway output loops while leaving headroom for medium thinking plus JSON.
+	geminiMaxOutputTokens = 8192
 )
 
 // Why exponential backoff starting at 5s for 429/503 only:
@@ -1647,6 +1649,7 @@ type geminiGenerationConfig struct {
 	ResponseMimeType string                `json:"responseMimeType"`
 	ResponseSchema   *geminiSchema         `json:"responseSchema,omitempty"`
 	ThinkingConfig   *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
+	MaxOutputTokens  int                   `json:"maxOutputTokens,omitempty"`
 }
 
 type geminiRequest struct {
@@ -1757,7 +1760,12 @@ Focus areas:
 Harmless changes (low or no risk):
 - Standard version bumps (patch or minor) from known package managers.
 - Routine dependency updates, formatting, or documentation fixes.
-- Deprecation notices where existing functionality is preserved.`
+- Deprecation notices where existing functionality is preserved.
+
+Output format:
+- Keep summary to 1-2 short sentences.
+- Keep each finding description concise and factual.
+- Omit generic reminders when no concrete risk is present.`
 
 func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff string) (bool, string, error) {
 	if g.APIKey == "" {
@@ -1829,7 +1837,8 @@ func (g *GeminiReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff stri
 				},
 				Required: []string{"risk_level", "summary", "findings"},
 			},
-			ThinkingConfig: thinkingConfig,
+			ThinkingConfig:  thinkingConfig,
+			MaxOutputTokens: geminiMaxOutputTokens,
 		},
 	}
 

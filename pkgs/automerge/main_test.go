@@ -901,6 +901,9 @@ func TestGeminiReviewerHTTP(t *testing.T) {
 			if _, ok := genCfg["thinkingConfig"]; ok {
 				t.Errorf("expected thinkingConfig to be omitted, got %v", genCfg["thinkingConfig"])
 			}
+			if got, ok := genCfg["maxOutputTokens"].(float64); !ok || int(got) != geminiMaxOutputTokens {
+				t.Errorf("expected generationConfig.maxOutputTokens %d, got %v", geminiMaxOutputTokens, genCfg["maxOutputTokens"])
+			}
 			if cacheCfg, ok := raw["cacheControl"].(map[string]any); !ok || cacheCfg["mode"] != "OFF" {
 				t.Errorf("expected cacheControl.mode 'OFF', got %v", raw["cacheControl"])
 			}
