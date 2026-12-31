@@ -55,8 +55,8 @@
 
 - **Reduce supply chain risks for external tools**:
   - Most logic is built directly in Go, but some external tools like `betterleaks` and `osv-scanner` are still necessary.
-  - Instead of trusting upstream GitHub release binaries, using packages built by Hydra through nixpkgs reduces supply chain risks in deployment workflows.
-  - Exception: [`reusable-betterleaks.yml`](.github/workflows/reusable-betterleaks.yml) intentionally downloads the upstream binary directly so secret detection rules update faster than monthly caller flake bumps; see [`pkgs/betterleaks/README.md`](pkgs/betterleaks/README.md) for the trade-off.
+  - Instead of trusting upstream GitHub release binaries, building tools with Nix through nixpkgs (or temporary local Nix packages pushed to Cachix) reduces supply chain risks in deployment workflows.
+  - See [`pkgs/betterleaks/README.md`](pkgs/betterleaks/README.md) for how `reusable-betterleaks.yml` combines Nix source builds with daily package updates.
   - This provides an established platform alternative to the current trend of requiring build attestations for each separate tool.
   - However, this approach does not stop all risks. For example, the recent malicious commit to Zod happened directly on the source repository rather than in the package release pipeline.
 - **Frictionless revision deployment**:

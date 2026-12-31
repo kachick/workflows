@@ -39,8 +39,10 @@ func (c *BetterleaksChecker) Check(ctx context.Context, input string) error {
 		return fmt.Errorf("%w: %s", ErrScannerNotFound, bin)
 	}
 
-	// Pass --redact=100 so out.String() never includes raw secret values in CI error logs.
-	cmd := exec.CommandContext(ctx, execPath, "stdin", "--no-banner", "--redact=100")
+	// Pass --validate=false and --analyze=false so inherited environment variables
+	// never trigger provider network requests during pre-flight scans.
+	// Pass --redact so out.String() never includes raw secret values in CI error logs.
+	cmd := exec.CommandContext(ctx, execPath, "stdin", "--no-banner", "--validate=false", "--analyze=false", "--redact")
 	cmd.Stdin = strings.NewReader(input)
 	var out bytes.Buffer
 	cmd.Stdout = &out

@@ -92,11 +92,25 @@ jobs:
       APP_PRIVATE_KEY: ${{ secrets.SAMU_APP_PRIVATE_KEY }}
 `)
 
+	writeTempFile(t, dir, ".github/workflows/scan-secrets.yml", `name: Secrets
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  betterleaks:
+    uses: kachick/workflows/.github/workflows/reusable-betterleaks.yml@main
+    with:
+      config-path: '.betterleaks.toml'
+`)
+
 	res, err := scanRepo(dir)
 	if err != nil {
 		t.Fatalf("scanRepo error: %v", err)
 	}
-	if res.WorkflowsChecked != 2 || res.CallerJobs != 2 {
+	if res.WorkflowsChecked != 3 || res.CallerJobs != 3 {
 		t.Fatalf("unexpected counts: workflows=%d jobs=%d", res.WorkflowsChecked, res.CallerJobs)
 	}
 	if len(res.Findings) != 0 {
@@ -156,6 +170,15 @@ jobs:
   stale:
     uses: kachick/workflows/.github/workflows/reusable-does-not-exist.yml@main
 `)
+	writeTempFile(t, dir, ".github/workflows/scan-secrets.yml", `name: Secrets
+on:
+  pull_request:
+jobs:
+  betterleaks:
+    uses: kachick/workflows/.github/workflows/reusable-betterleaks.yml@main
+    with:
+      betterleaks-version: '2.0.3'
+`)
 
 	res, err := scanRepo(dir)
 	if err != nil {
@@ -174,6 +197,7 @@ jobs:
 		"bump-missing-fail-on-go-sum-change",
 		"dangerous-trigger",
 		"unknown-reusable-workflow",
+		"betterleaks-removed-version-input",
 	}
 	for _, rule := range want {
 		if !slices.Contains(got, rule) {

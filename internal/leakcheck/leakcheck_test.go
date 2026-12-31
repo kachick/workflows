@@ -100,6 +100,10 @@ func TestBetterleaksChecker(t *testing.T) {
 	})
 
 	t.Run("detects secret pattern and redacts value from error", func(t *testing.T) {
+		// Ensure inherited provider env vars do not trigger network calls.
+		t.Setenv("BETTERLEAKS_VALIDATE", "true")
+		t.Setenv("BETTERLEAKS_ANALYZE", "true")
+
 		// Use dummy GitHub PAT pattern documented in upstream docs
 		rawSecret := "ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5"
 		dummyToken := "GITHUB_TOKEN=" + rawSecret

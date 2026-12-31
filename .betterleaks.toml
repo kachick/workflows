@@ -1,8 +1,17 @@
+minVersion = "2.0.0"
+
 # Ignore the fake secret token used in tests.
 # This dummy token is described in the upstream betterleaks README for testing:
 # https://github.com/betterleaks/betterleaks/blob/c613797a684337a014168063577bb6fa6e3b6296/README.md?plain=1#L178
+# In commit b2bdd581, generic-api-key captures the full "GITHUB_TOKEN=ghp_..." assignment literal.
 filter = '''
-finding.secret == "ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5"
+finding["secret"] == "ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5" ||
+(
+  finding["rule_id"] == "generic-api-key" &&
+  attributes["git.sha"] == "b2bdd58151e5cf853d7c66ccb458d7e10e435657" &&
+  attributes["path"] == "internal/leakcheck/leakcheck_test.go" &&
+  finding["secret"] == "GITHUB_TOKEN=ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5"
+)
 '''
 
 [extend]

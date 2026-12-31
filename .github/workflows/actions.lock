@@ -18,6 +18,7 @@ workflows:
         - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/reusable-betterleaks.yml':
         - 'actions/checkout@v7.0.1'
+        - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/reusable-bump-flake-lock.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/create-github-app-token@v3.5.0'
@@ -34,6 +35,10 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'nixos/nix-installer-action@v1.1.1'
     '.github/workflows/scan-secrets.yml': []
+    '.github/workflows/update-betterleaks.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/create-github-app-token@v3.5.0'
+        - 'nixos/nix-installer-action@v1.1.1'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'

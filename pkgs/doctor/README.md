@@ -38,6 +38,7 @@ nix run github:kachick/workflows#doctor -- --strict --format json .
 | `automerge-llm-veto-missing-secret`   | `error`  | `automerge`                    | Requires `secrets.GEMINI_API_KEY` when `with.llm-veto: true`              |
 | `automerge-missing-environment`       | `warn`   | `automerge`                    | Recommends scoping secrets via a `main`-only GitHub Environment           |
 | `automerge-pull-request-trigger`      | `warn`   | `automerge`                    | Warns against running `automerge` on `pull_request` events                |
+| `betterleaks-removed-version-input`   | `error`  | `betterleaks`                  | Flags removed `with.betterleaks-version` input after Nix v2 migration     |
 | `bump-missing-environment`            | `warn`   | `bump-flake-lock`              | Recommends scoping `APP_PRIVATE_KEY` via a `main`-only GitHub Environment |
 | `bump-missing-fail-on-go-sum-change`  | `warn`   | `bump-flake-lock`              | Recommends `fail-on-go-sum-change: true` when `go.sum` exists in the repo |
 | `missing-concurrency`                 | `warn`   | `automerge`, `bump-flake-lock` | Recommends a `concurrency` group to avoid overlapping runs                |

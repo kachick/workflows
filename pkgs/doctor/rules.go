@@ -224,6 +224,8 @@ func scanRepo(repoRoot string) (*scanResult, error) {
 			case "automerge":
 				needsScheduleChecks = true
 				checkAutomergeJob(doc, job, result)
+			case "betterleaks":
+				checkBetterleaksJob(doc, job, result)
 			case "bump-flake-lock":
 				needsScheduleChecks = true
 				checkBumpFlakeLockJob(doc, job, repoHasGoSum, result)
@@ -365,6 +367,20 @@ func checkAutomergeJob(doc *workflowDoc, job *jobDef, result *scanResult) {
 			Job:      job.ID,
 			Message:  fmt.Sprintf("automerge caller is missing read permissions required by the plan step: %s", strings.Join(missingPerms, ", ")),
 			Hint:     "Grant `pull-requests: read`, `checks: read`, and `statuses: read` at workflow or job level.",
+		})
+	}
+}
+
+func checkBetterleaksJob(doc *workflowDoc, job *jobDef, result *scanResult) {
+	if kv, ok := job.With["betterleaks-version"]; ok {
+		result.Findings = append(result.Findings, finding{
+			Rule:     "betterleaks-removed-version-input",
+			Severity: severityError,
+			File:     doc.File,
+			Line:     kv.Line,
+			Job:      job.ID,
+			Message:  "reusable-betterleaks job passes removed `with.betterleaks-version` input",
+			Hint:     "Remove `betterleaks-version`; reusable-betterleaks now uses the Nix-built betterleaks v2 package from kachick/workflows.",
 		})
 	}
 }

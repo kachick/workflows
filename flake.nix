@@ -5,6 +5,7 @@
 
   outputs =
     {
+      self,
       nixpkgs,
       ...
     }:
@@ -27,7 +28,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          # Skip doc-only directories under ./pkgs (e.g. betterleaks) without special-casing names.
+          # Skip doc-only directories under ./pkgs without special-casing names.
           pkgDirs = lib.filterAttrs (
             name: type: type == "directory" && builtins.pathExists (./pkgs + "/${name}/package.nix")
           ) (builtins.readDir ./pkgs);
@@ -55,9 +56,8 @@
               CGO_ENABLED = "0";
             };
 
-            buildInputs = (
-              with pkgs;
-              [
+            buildInputs =
+              (with pkgs; [
                 # https://github.com/NixOS/nix/issues/730#issuecomment-162323824
                 bashInteractive
                 findutils # xargs
@@ -65,7 +65,6 @@
                 go-task
 
                 go_1_27
-                betterleaks
 
                 dprint
                 typos
@@ -73,8 +72,11 @@
                 zizmor
                 osv-scanner
                 gh-actions-lock
-              ]
-            );
+              ])
+              ++ [
+                # Use the local v2 package until https://github.com/NixOS/nixpkgs/pull/603118 is merged
+                self.packages.${system}.betterleaks
+              ];
           };
         }
       );

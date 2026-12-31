@@ -16,7 +16,7 @@ jobs:
     with:
       app-id: ${{ vars.SAMU_APP_ID }}
       fail-on-go-sum-change: true
-      post-commit-lock-file: nix develop --command sh -c 'task selfup && nix run "${WORKFLOWS_FLAKE_REF}#sync-go-version" -- .'
-      post-commit-lock-file-title: 'Sync CI dependencies and Go version with nixpkgs'
+      post-commit-lock-file: nix develop --command sh -c 'nix run "${WORKFLOWS_FLAKE_REF}#sync-go-version" -- .'
+      post-commit-lock-file-title: 'Sync Go version with nixpkgs'
     secrets:
       APP_PRIVATE_KEY: ${{ secrets.SAMU_APP_PRIVATE_KEY }}

@@ -6,7 +6,7 @@ See [NOTES.md](../NOTES.md) for the security principles and trade-offs behind th
 ## Caller to Runner Execution Model
 
 Caller repositories invoke reusable workflows via `workflow_call`.
-Each workflow resolves its own commit SHA (`job.workflow_repository` and `job.workflow_sha`) and runs the matching Go CLI via `nix run`, except `reusable-betterleaks.yml` which downloads the upstream binary directly.
+Each workflow resolves its own commit SHA (`job.workflow_repository` and `job.workflow_sha`) and builds or runs the matching Nix package via `nix build` / `nix run`.
 
 ```mermaid
 flowchart LR
@@ -14,14 +14,14 @@ flowchart LR
   Reusable["Reusable workflow (.github/workflows/reusable-*.yml)"]
   Flake["flake.nix (auto-discovers pkgs/*/package.nix)"]
   GoCLI["Go CLI (pkgs/<name>/, Go stdlib, vendorHash = null)"]
+  BetterleaksPkg["Local betterleaks v2 (pkgs/betterleaks/)"]
   Cachix["Cachix binary cache (kachick.cachix.org)"]
-  Betterleaks["reusable-betterleaks.yml (no Nix, upstream release + SHA-256)"]
 
   Caller -->|"workflow_call (@main)"| Reusable
-  Reusable -->|"nix run github:<repo>/<sha>#<pkg>"| Flake
+  Reusable -->|"nix build / nix run github:<repo>/<sha>#<pkg>"| Flake
   Flake -->|"buildGo127Module"| GoCLI
+  Flake -->|"buildGo127Module (from tagged source)"| BetterleaksPkg
   Cachix -.->|"substituter"| Flake
-  Caller -->|"workflow_call (exception)"| Betterleaks
 ```
 
 ## Workflow Chain and Trust Boundaries
@@ -84,6 +84,7 @@ flowchart LR
     doctor["pkgs/doctor"]
     schedule["pkgs/recommend-schedule"]
     syncgo["pkgs/sync-go-version"]
+    updatebl["cmd/update-betterleaks"]
     wflint["cmd/workflowlint"]
   end
 
@@ -119,6 +120,8 @@ flowchart LR
   nixdiff --> ndOsv
   nixdiff --> ndReport
   nixdiff -.->|"execs wrapped binary"| minimize
+  updatebl --> leakcheck
+  updatebl --> wfmeta
   ndDiff --> ndReport
   ndReport --> ndOsv
   ndReport --> wfmeta
