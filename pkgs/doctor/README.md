@@ -30,24 +30,33 @@ nix run github:kachick/workflows#doctor -- --strict --format json .
 
 ## Multi-Repository Rollout
 
-Discover dependent repositories from GitHub without relying on local clones, sync them in parallel, and run one built `doctor` binary across all targets with `git x repos`:
+Discover dependent repositories from GitHub without relying on local clones, create isolated worktrees per revision, and run `doctor` + `ghadiag` + `dprint` in parallel with `cmd/rollout` and `git x repos`:
 
 ```console
-# 1. List active repositories referencing kachick/workflows
-gh api graphql -f query='{ viewer { repositories(first: 100, affiliations: [OWNER], isArchived: false, isFork: false) { nodes { nameWithOwner workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name object { ... on Blob { text } } } } } } } } }' \
-  --jq '{repos: ([.data.viewer.repositories.nodes[] | select(.workflows != null) | select([.workflows.entries[] | (.object.text // "") | contains("kachick/workflows")] | any) | .nameWithOwner] + ["kachick/workflows"] | unique)}' \
-  > targets.json
+# 1. Define a revision-tagged worktree name and build helpers once
+SHORT_REV="$(git rev-parse --short HEAD)"
+WT_NAME="apply-workflows-${SHORT_REV}"
+TMP_DIR="$(mktemp --directory)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
+go build -o "${TMP_DIR}/doctor" ./pkgs/doctor
+go build -o "${TMP_DIR}/rollout" ./cmd/rollout
 
-# 2. Clone missing repositories and fast-forward clean default branches
-git x repos sync --config targets.json --jobs 8
+# 2. List active repositories referencing kachick/workflows
+"${TMP_DIR}/rollout" discover --include-self > "${TMP_DIR}/targets.json"
 
-# 3. Build doctor once and check every repository in parallel
-doctor_bin="$(nix build --no-link --print-out-paths .#doctor)/bin/doctor"
-git x repos exec --config targets.json --jobs 8 --json -- "${doctor_bin}" --format json .
+# 3. Fetch remotes and create isolated worktrees without touching main
+git x repos wt add --config "${TMP_DIR}/targets.json" --name "${WT_NAME}" --jobs 8
 
-# 4. After editing flagged workflows, verify and commit only modified repositories
-git x repos exec --config targets.json --dirty --jobs 8 -- git status --short
+# 4. Audit every repository in parallel (doctor + ghadiag)
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 8 --json -- \
+  "${TMP_DIR}/rollout" verify --doctor-bin "${TMP_DIR}/doctor" --format json .
+
+# 5. After editing flagged workflows, verify changed files and inspect status
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --dirty --jobs 8 -- \
+  "${TMP_DIR}/rollout" verify --doctor-bin "${TMP_DIR}/doctor" --changed-only .
 ```
+
+See [`.agents/skills/rollout-workflows/SKILL.md`](../../.agents/skills/rollout-workflows/SKILL.md) for the full agent rollout procedure.
 
 ## Rules
 

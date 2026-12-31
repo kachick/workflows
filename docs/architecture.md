@@ -84,6 +84,7 @@ flowchart LR
     doctor["pkgs/doctor"]
     schedule["pkgs/recommend-schedule"]
     syncgo["pkgs/sync-go-version"]
+    rollout["cmd/rollout"]
     updatebl["cmd/update-betterleaks"]
     wflint["cmd/workflowlint"]
   end

@@ -1,12 +1,17 @@
 {
   inputs = {
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
+    ghadiag = {
+      url = "github:kachick/ghadiag";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
     {
       self,
       nixpkgs,
+      ghadiag,
       ...
     }:
     let
@@ -76,6 +81,7 @@
               ++ [
                 # Use the local v2 package until https://github.com/NixOS/nixpkgs/pull/603118 is merged
                 self.packages.${system}.betterleaks
+                ghadiag.packages.${system}.default
               ];
           };
         }
