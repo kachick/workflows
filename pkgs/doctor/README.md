@@ -57,11 +57,23 @@ git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jo
 git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --dirty --jobs 8 -- \
   "${TMP_DIR}/rollout" verify --doctor-bin "${TMP_DIR}/doctor" --changed-only .
 
-# 6. Review commits and push from the named worktree to origin/main (or push the branch for PRs)
-git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 8 -- \
-  git log --oneline origin/main..HEAD
-git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 4 -- \
-  git push origin HEAD:main
+# 6. Select worktrees with commits ahead of origin/HEAD, push branches, and open PRs
+#    (explicit --title and --body-file avoid interactive prompts and commit trailers)
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 8 --json -- \
+  git rev-list --count origin/HEAD..HEAD \
+  | jq '{repos: [.[] | select(.exitCode == 0 and ((.stdout | gsub("\\s+"; "") | tonumber) > 0)) | .repo]}' \
+  > "${TMP_DIR}/ahead.json"
+git x repos exec --config "${TMP_DIR}/ahead.json" --worktree "${WT_NAME}" --jobs 8 -- \
+  git log --oneline origin/HEAD..HEAD
+cat <<EOF > "${TMP_DIR}/pr-body.md"
+Sync caller workflows with kachick/workflows@${SHORT_REV}.
+
+Verified with doctor and ghadiag.
+EOF
+git x repos exec --config "${TMP_DIR}/ahead.json" --worktree "${WT_NAME}" --jobs 4 -- \
+  git push --set-upstream origin "${WT_NAME}"
+git x repos exec --config "${TMP_DIR}/ahead.json" --worktree "${WT_NAME}" --jobs 4 -- \
+  gh pr create --head "${WT_NAME}" --title "Sync reusable workflows (${SHORT_REV})" --body-file "${TMP_DIR}/pr-body.md"
 ```
 
 See [`.agents/skills/rollout-workflows/SKILL.md`](../../.agents/skills/rollout-workflows/SKILL.md) for the full agent rollout procedure.

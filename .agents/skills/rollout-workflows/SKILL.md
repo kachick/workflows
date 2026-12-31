@@ -95,22 +95,38 @@ git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --di
 Commit with `--no-gpg-sign` and accurate commit messages (split repositories
 whose changes differ, such as `betterleaks` vs `automerge`-only updates).
 
-### 7. Hand Off Push Commands and Post-Merge Cleanup
+### 7. Hand Off PR Creation Commands and Post-Merge Cleanup
 
-Never push automatically as an agent. Provide the user with review and push
-commands targeting `${WT_NAME}` (and avoid bulk-deleting worktrees; let
-`git x delete-merged-branches --pr` clean up merged branches safely afterward):
+Never push or create pull requests automatically as an agent, and never push
+directly to `main` in rollout examples. Hand off non-interactive `gh pr create`
+commands targeting only `${WT_NAME}` worktrees with commits ahead of
+`origin/HEAD`. Always pass explicit `--title` and `--body-file` (never `--fill`)
+so commit trailers such as `Assisted-by:` do not appear in PR descriptions.
+
+Avoid bulk-deleting worktrees; after pull requests merge, let
+`git x delete-merged-branches --pr` clean up merged branches safely:
 
 ```console
-# Inspect commits ahead of origin/main across the named worktrees
-git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 8 -- \
-  git log --oneline origin/main..HEAD
+# Select only named worktrees with commits ahead of origin/HEAD
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 8 --json -- \
+  git rev-list --count origin/HEAD..HEAD \
+  | jq '{repos: [.[] | select(.exitCode == 0 and ((.stdout | gsub("\\s+"; "") | tonumber) > 0)) | .repo]}' \
+  > "${TMP_DIR}/ahead.json"
 
-# Push directly to origin/main from each named worktree (unchanged repos stay up-to-date)
-git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 4 -- \
-  git push origin HEAD:main
+# Inspect commits before pushing
+git x repos exec --config "${TMP_DIR}/ahead.json" --worktree "${WT_NAME}" --jobs 8 -- \
+  git log --oneline origin/HEAD..HEAD
 
-# Or push each named branch for pull request review
-git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 4 -- \
-  git push -u origin "${WT_NAME}"
+# Write a clean PR description without commit trailers
+cat <<EOF > "${TMP_DIR}/pr-body.md"
+Sync caller workflows with kachick/workflows@${SHORT_REV}.
+
+Verified with doctor and ghadiag.
+EOF
+
+# Push branches and open pull requests non-interactively
+git x repos exec --config "${TMP_DIR}/ahead.json" --worktree "${WT_NAME}" --jobs 4 -- \
+  git push --set-upstream origin "${WT_NAME}"
+git x repos exec --config "${TMP_DIR}/ahead.json" --worktree "${WT_NAME}" --jobs 4 -- \
+  gh pr create --head "${WT_NAME}" --title "Sync reusable workflows (${SHORT_REV})" --body-file "${TMP_DIR}/pr-body.md"
 ```
