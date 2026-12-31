@@ -3,7 +3,9 @@ package leakcheck
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -100,13 +102,22 @@ func TestBetterleaksChecker(t *testing.T) {
 	})
 
 	t.Run("detects secret pattern and redacts value from error", func(t *testing.T) {
-		// Ensure inherited provider env vars do not trigger network calls.
-		t.Setenv("BETTERLEAKS_VALIDATE", "true")
-		t.Setenv("BETTERLEAKS_ANALYZE", "true")
-
 		// Use dummy GitHub PAT pattern documented in upstream docs
 		rawSecret := "ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5"
 		dummyToken := "GITHUB_TOKEN=" + rawSecret
+
+		// Ensure inherited provider and config env vars neither trigger network calls
+		// nor weaken pre-flight scanning with repository-local filter overrides.
+		allowConfig := filepath.Join(t.TempDir(), "allow.toml")
+		configBody := "minVersion = \"2.0.0\"\nfilter = 'finding[\"secret\"] == \"" + rawSecret + "\"'\n[extend]\nuseDefault = true\n"
+		if err := os.WriteFile(allowConfig, []byte(configBody), 0o600); err != nil {
+			t.Fatalf("write temp config: %v", err)
+		}
+		t.Setenv("BETTERLEAKS_VALIDATE", "true")
+		t.Setenv("BETTERLEAKS_ANALYZE", "true")
+		t.Setenv("BETTERLEAKS_CONFIG", allowConfig)
+		t.Setenv("BETTERLEAKS_CONFIG_TOML", configBody)
+
 		err := checker.Check(ctx, dummyToken)
 		if err == nil {
 			t.Fatal("expected error for detected secret, got nil")
