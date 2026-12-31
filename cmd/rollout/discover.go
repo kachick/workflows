@@ -20,6 +20,7 @@ const discoverGraphQLQuery = `query($cursor: String) {
       }
       nodes {
         nameWithOwner
+        isPrivate
         owner {
           login
         }
@@ -50,6 +51,7 @@ type discoverGraphQLResponse struct {
 				} `json:"pageInfo"`
 				Nodes []struct {
 					NameWithOwner string `json:"nameWithOwner"`
+					IsPrivate     bool   `json:"isPrivate"`
 					Owner         struct {
 						Login string `json:"login"`
 					} `json:"owner"`
@@ -80,10 +82,11 @@ func runDiscover(ctx context.Context, args []string, stdout, stderr io.Writer, r
 
 	owner := fs.String("owner", "", "Filter results to a specific GitHub owner login (defaults to all viewer-owned repos)")
 	target := fs.String("target", "kachick/workflows", "Workflow repository slug to match in .github/workflows/*")
+	visibility := fs.String("visibility", "public", "Repository visibility filter: public, private, or all")
 	includeSelf := fs.Bool("include-self", false, "Include --target itself in the output repository list")
 
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: rollout discover [--owner <login>] [--target <owner/repo>] [--include-self]\n\n")
+		fmt.Fprintf(stderr, "Usage: rollout discover [--owner <login>] [--target <owner/repo>] [--visibility public|private|all] [--include-self]\n\n")
 		fs.PrintDefaults()
 	}
 
@@ -102,8 +105,14 @@ func runDiscover(ctx context.Context, args []string, stdout, stderr io.Writer, r
 		fmt.Fprintf(stderr, "Error: invalid --target %q (expected owner/repo)\n", *target)
 		return 2
 	}
+	switch *visibility {
+	case "public", "private", "all":
+	default:
+		fmt.Fprintf(stderr, "Error: unsupported --visibility %q (expected public, private, or all)\n", *visibility)
+		return 2
+	}
 
-	repos, err := discoverDependentRepos(ctx, runner, *owner, *target, *includeSelf)
+	repos, err := discoverDependentRepos(ctx, runner, *owner, *target, *visibility, *includeSelf)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 1
@@ -118,7 +127,7 @@ func runDiscover(ctx context.Context, args []string, stdout, stderr io.Writer, r
 	return 0
 }
 
-func discoverDependentRepos(ctx context.Context, runner commandRunner, ownerFilter, target string, includeSelf bool) ([]string, error) {
+func discoverDependentRepos(ctx context.Context, runner commandRunner, ownerFilter, target, visibility string, includeSelf bool) ([]string, error) {
 	var matched []string
 	cursor := ""
 
@@ -152,6 +161,19 @@ func discoverDependentRepos(ctx context.Context, runner commandRunner, ownerFilt
 		for _, node := range resp.Data.Viewer.Repositories.Nodes {
 			if ownerFilter != "" && !strings.EqualFold(node.Owner.Login, ownerFilter) {
 				continue
+			}
+			switch visibility {
+			case "public":
+				if node.IsPrivate {
+					continue
+				}
+			case "private":
+				if !node.IsPrivate {
+					continue
+				}
+			case "all":
+			default:
+				return nil, fmt.Errorf("unsupported visibility %q", visibility)
 			}
 			if node.Workflows == nil {
 				continue

@@ -13,15 +13,16 @@ import (
 )
 
 func TestDiscoverDependentReposPaginationAndFiltering(t *testing.T) {
-	calls := 0
-	runner := func(_ context.Context, _ string, name string, args ...string) cmdResult {
-		if name != "gh" {
-			t.Fatalf("unexpected binary %q", name)
-		}
-		calls++
-		switch calls {
-		case 1:
-			return cmdResult{Stdout: []byte(`{
+	newRunner := func() commandRunner {
+		calls := 0
+		return func(_ context.Context, _ string, name string, args ...string) cmdResult {
+			if name != "gh" {
+				t.Fatalf("unexpected binary %q", name)
+			}
+			calls++
+			switch calls {
+			case 1:
+				return cmdResult{Stdout: []byte(`{
 				"data": {
 					"viewer": {
 						"repositories": {
@@ -29,6 +30,17 @@ func TestDiscoverDependentReposPaginationAndFiltering(t *testing.T) {
 							"nodes": [
 								{
 									"nameWithOwner": "kachick/alpha",
+									"isPrivate": false,
+									"owner": {"login": "kachick"},
+									"workflows": {
+										"entries": [
+											{"name": "automerge.yml", "object": {"text": "uses: kachick/workflows/.github/workflows/reusable-automerge.yml@main"}}
+										]
+									}
+								},
+								{
+									"nameWithOwner": "kachick/secret-app",
+									"isPrivate": true,
 									"owner": {"login": "kachick"},
 									"workflows": {
 										"entries": [
@@ -38,6 +50,7 @@ func TestDiscoverDependentReposPaginationAndFiltering(t *testing.T) {
 								},
 								{
 									"nameWithOwner": "other/ignored",
+									"isPrivate": false,
 									"owner": {"login": "other"},
 									"workflows": {
 										"entries": [
@@ -50,11 +63,11 @@ func TestDiscoverDependentReposPaginationAndFiltering(t *testing.T) {
 					}
 				}
 			}`)}
-		case 2:
-			if !slices.Contains(args, "cursor=cursor-1") {
-				t.Fatalf("expected cursor-1 in second call, got %v", args)
-			}
-			return cmdResult{Stdout: []byte(`{
+			case 2:
+				if !slices.Contains(args, "cursor=cursor-1") {
+					t.Fatalf("expected cursor-1 in second call, got %v", args)
+				}
+				return cmdResult{Stdout: []byte(`{
 				"data": {
 					"viewer": {
 						"repositories": {
@@ -62,6 +75,7 @@ func TestDiscoverDependentReposPaginationAndFiltering(t *testing.T) {
 							"nodes": [
 								{
 									"nameWithOwner": "kachick/beta",
+									"isPrivate": false,
 									"owner": {"login": "kachick"},
 									"workflows": {
 										"entries": [
@@ -71,6 +85,7 @@ func TestDiscoverDependentReposPaginationAndFiltering(t *testing.T) {
 								},
 								{
 									"nameWithOwner": "kachick/gamma",
+									"isPrivate": false,
 									"owner": {"login": "kachick"},
 									"workflows": {
 										"entries": [
@@ -83,26 +98,60 @@ func TestDiscoverDependentReposPaginationAndFiltering(t *testing.T) {
 					}
 				}
 			}`)}
-		default:
-			t.Fatalf("unexpected call count %d", calls)
-			return cmdResult{}
+			default:
+				t.Fatalf("unexpected call count %d", calls)
+				return cmdResult{}
+			}
 		}
 	}
 
-	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"discover", "--owner", "kachick", "--include-self"}, &stdout, &stderr, runner)
-	if code != 0 {
-		t.Fatalf("discover failed with code %d: %s", code, stderr.String())
+	cases := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{
+			name: "default public excludes private",
+			args: []string{"discover", "--owner", "kachick", "--include-self"},
+			want: []string{"kachick/alpha", "kachick/gamma", "kachick/workflows"},
+		},
+		{
+			name: "private returns only private repos",
+			args: []string{"discover", "--owner", "kachick", "--visibility", "private"},
+			want: []string{"kachick/secret-app"},
+		},
+		{
+			name: "all returns public and private repos",
+			args: []string{"discover", "--owner", "kachick", "--visibility", "all"},
+			want: []string{"kachick/alpha", "kachick/gamma", "kachick/secret-app"},
+		},
 	}
 
-	var out reposConfigOutput
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-		t.Fatalf("unmarshal discover JSON: %v", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), tc.args, &stdout, &stderr, newRunner())
+			if code != 0 {
+				t.Fatalf("discover failed with code %d: %s", code, stderr.String())
+			}
+
+			var out reposConfigOutput
+			if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+				t.Fatalf("unmarshal discover JSON: %v", err)
+			}
+			if !slices.Equal(out.Repos, tc.want) {
+				t.Fatalf("got %v, want %v", out.Repos, tc.want)
+			}
+		})
 	}
-	want := []string{"kachick/alpha", "kachick/gamma", "kachick/workflows"}
-	if !slices.Equal(out.Repos, want) {
-		t.Fatalf("got %v, want %v", out.Repos, want)
-	}
+
+	t.Run("invalid visibility fails closed", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"discover", "--visibility", "internal"}, &stdout, &stderr, newRunner())
+		if code != 2 {
+			t.Fatalf("expected exit 2 for invalid visibility, got %d", code)
+		}
+	})
 }
 
 func TestParseChangedWorkflowFiles(t *testing.T) {

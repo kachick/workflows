@@ -30,12 +30,22 @@ go build -o "${TMP_DIR}/rollout" ./cmd/rollout
 
 ### 2. Discover Dependent Repositories and Create Worktrees
 
-Discover callers directly from GitHub (never rely on local clones), then fetch
-remotes and create `${WT_NAME}` from each remote default branch without
-touching existing `main` worktrees:
+Discover callers directly from GitHub (never rely on local clones).
+`rollout discover` excludes archived and forked repositories and defaults to
+`--visibility public` so private repository names never leak into public work.
+Pass `--visibility private` (or `--visibility all`) only when explicitly asked
+to roll out to private repositories.
+
+Always keep `targets.json` and `audit.json` inside `${TMP_DIR}` outside every
+git repository, and never write private repository names into any public
+repository file or commit message:
 
 ```console
-"${TMP_DIR}/rollout" discover --include-self > "${TMP_DIR}/targets.json"
+# Default: public repositories owned by kachick
+"${TMP_DIR}/rollout" discover --owner kachick --include-self > "${TMP_DIR}/targets.json"
+# For private repositories when explicitly requested:
+# "${TMP_DIR}/rollout" discover --owner kachick --visibility private > "${TMP_DIR}/targets.json"
+
 git x repos wt add --config "${TMP_DIR}/targets.json" --name "${WT_NAME}" --jobs 8
 ```
 
@@ -85,8 +95,22 @@ git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --di
 Commit with `--no-gpg-sign` and accurate commit messages (split repositories
 whose changes differ, such as `betterleaks` vs `automerge`-only updates).
 
-### 7. Cleanup After Merge
+### 7. Hand Off Push Commands and Post-Merge Cleanup
 
-Do not bulk-delete worktrees during rollout. After pull requests merge, let
-`git x delete-merged-branches --pr` clean up merged branches and clean
-worktrees safely.
+Never push automatically as an agent. Provide the user with review and push
+commands targeting `${WT_NAME}` (and avoid bulk-deleting worktrees; let
+`git x delete-merged-branches --pr` clean up merged branches safely afterward):
+
+```console
+# Inspect commits ahead of origin/main across the named worktrees
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 8 -- \
+  git log --oneline origin/main..HEAD
+
+# Push directly to origin/main from each named worktree (unchanged repos stay up-to-date)
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 4 -- \
+  git push origin HEAD:main
+
+# Or push each named branch for pull request review
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 4 -- \
+  git push -u origin "${WT_NAME}"
+```

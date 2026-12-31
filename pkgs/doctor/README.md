@@ -41,8 +41,10 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 go build -o "${TMP_DIR}/doctor" ./pkgs/doctor
 go build -o "${TMP_DIR}/rollout" ./cmd/rollout
 
-# 2. List active repositories referencing kachick/workflows
-"${TMP_DIR}/rollout" discover --include-self > "${TMP_DIR}/targets.json"
+# 2. List active public repositories referencing kachick/workflows
+#    (pass --visibility private or --visibility all for private repositories;
+#     keep targets.json in TMP_DIR outside git repositories)
+"${TMP_DIR}/rollout" discover --owner kachick --include-self > "${TMP_DIR}/targets.json"
 
 # 3. Fetch remotes and create isolated worktrees without touching main
 git x repos wt add --config "${TMP_DIR}/targets.json" --name "${WT_NAME}" --jobs 8
@@ -54,6 +56,12 @@ git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jo
 # 5. After editing flagged workflows, verify changed files and inspect status
 git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --dirty --jobs 8 -- \
   "${TMP_DIR}/rollout" verify --doctor-bin "${TMP_DIR}/doctor" --changed-only .
+
+# 6. Review commits and push from the named worktree to origin/main (or push the branch for PRs)
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 8 -- \
+  git log --oneline origin/main..HEAD
+git x repos exec --config "${TMP_DIR}/targets.json" --worktree "${WT_NAME}" --jobs 4 -- \
+  git push origin HEAD:main
 ```
 
 See [`.agents/skills/rollout-workflows/SKILL.md`](../../.agents/skills/rollout-workflows/SKILL.md) for the full agent rollout procedure.
