@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -353,13 +355,22 @@ type vetoDecision struct {
 }
 
 type mockReviewer struct {
+	mu         sync.Mutex
 	reviews    map[int]vetoDecision
 	reviewErrs map[int]error
 	calledOn   []int
+	onReview   func(ctx context.Context, pr PullRequest, diff string) (bool, string, error)
 }
 
 func (m *mockReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff string) (bool, string, error) {
+	m.mu.Lock()
 	m.calledOn = append(m.calledOn, pr.Number)
+	onReview := m.onReview
+	m.mu.Unlock()
+
+	if onReview != nil {
+		return onReview(ctx, pr, diff)
+	}
 	if err, ok := m.reviewErrs[pr.Number]; ok {
 		return false, "", err
 	}
@@ -367,6 +378,14 @@ func (m *mockReviewer) ReviewPR(ctx context.Context, pr PullRequest, diff string
 		return decision.Veto, decision.Reason, nil
 	}
 	return false, "default mock pass", nil
+}
+
+func (m *mockReviewer) calledPRs() []int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	copied := slices.Clone(m.calledOn)
+	slices.Sort(copied)
+	return copied
 }
 
 type mockVulnDecision struct {
@@ -550,8 +569,8 @@ func TestExecuteLLMVeto(t *testing.T) {
 	}
 
 	expectedCalled := []int{201, 202, 203}
-	if !slices.Equal(reviewer.calledOn, expectedCalled) {
-		t.Errorf("expected reviewer called on %v, got %v", expectedCalled, reviewer.calledOn)
+	if got := reviewer.calledPRs(); !slices.Equal(got, expectedCalled) {
+		t.Errorf("expected reviewer called on %v, got %v", expectedCalled, got)
 	}
 
 	// 202 should be marked with automerge:vetoed label
@@ -1915,8 +1934,8 @@ func TestExecuteVulnerabilityScan(t *testing.T) {
 
 	// Reviewer must only be called for 401 and 404 (402 was vetoed prior, 403 failed prior)
 	expectedReviewerCalls := []int{401, 404}
-	if !slices.Equal(reviewer.calledOn, expectedReviewerCalls) {
-		t.Errorf("expected reviewer called on %v, got %v", expectedReviewerCalls, reviewer.calledOn)
+	if got := reviewer.calledPRs(); !slices.Equal(got, expectedReviewerCalls) {
+		t.Errorf("expected reviewer called on %v, got %v", expectedReviewerCalls, got)
 	}
 
 	// 404 merge comment must indicate intentional skip with :heavy_minus_sign:
@@ -3394,4 +3413,177 @@ func TestPlanHasMerges(t *testing.T) {
 	if !planHasMerges(&ExecutionPlan{Actions: []PlannedAction{{Kind: ActionKindBlock}, {Kind: ActionKindMerge}}}) {
 		t.Error("expected true when a merge action exists")
 	}
+}
+
+func TestPlanExecutionLLMVetoConcurrent(t *testing.T) {
+	validChecks := []StatusCheckItem{
+		{Status: "COMPLETED", Conclusion: "SUCCESS"},
+	}
+	makePR := func(num int) PullRequest {
+		return PullRequest{
+			Number:            num,
+			Title:             fmt.Sprintf("PR %d", num),
+			Body:              validRenovateBody,
+			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        fmt.Sprintf("sha%d", num),
+			BaseRefName:       "main",
+			Mergeable:         "MERGEABLE",
+			StatusCheckRollup: validChecks,
+		}
+	}
+	cfg := &Config{
+		Mode:         ModePlan,
+		AllowedBots:  defaultAllowedBots,
+		MergeMethod:  "squash",
+		LLMVeto:      true,
+		GeminiAPIKey: "dummy-key",
+		GeminiModel:  "gemini-helium",
+		Reviewer:     "kachick",
+	}
+
+	t.Run("runs reviews concurrently and preserves PR order", func(t *testing.T) {
+		runner := &mockRunner{
+			prs: []PullRequest{makePR(501), makePR(502), makePR(503)},
+		}
+
+		allEntered := make(chan struct{})
+		pr503Done := make(chan struct{})
+		pr502Done := make(chan struct{})
+		var entered atomic.Int32
+
+		reviewer := &mockReviewer{
+			onReview: func(ctx context.Context, pr PullRequest, _ string) (bool, string, error) {
+				if entered.Add(1) == 3 {
+					close(allEntered)
+				}
+				select {
+				case <-allEntered:
+				case <-ctx.Done():
+					return false, "", ctx.Err()
+				}
+
+				// Complete in reverse order (#503 -> #502 error -> #501) to verify deterministic output order.
+				switch pr.Number {
+				case 503:
+					defer close(pr503Done)
+					return true, "suspicious diff", nil
+				case 502:
+					<-pr503Done
+					defer close(pr502Done)
+					return false, "", errors.New("flex timeout")
+				default:
+					<-pr502Done
+					return false, "safe", nil
+				}
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		plan, err := planExecution(ctx, cfg, runner, reviewer, nil, workflowmeta.Metadata{})
+		if err != nil {
+			t.Fatalf("planExecution failed: %v", err)
+		}
+
+		if len(plan.Results) != 1 || plan.Results[0].Number != 502 || plan.Results[0].Action != ActionSkipped {
+			t.Fatalf("expected PR #502 skipped in results, got %+v", plan.Results)
+		}
+		if len(plan.Actions) != 2 {
+			t.Fatalf("expected 2 planned actions, got %+v", plan.Actions)
+		}
+		if plan.Actions[0].Number != 501 || plan.Actions[0].Kind != ActionKindMerge {
+			t.Errorf("expected first action to be merge for PR #501, got %+v", plan.Actions[0])
+		}
+		if plan.Actions[1].Number != 503 || plan.Actions[1].Kind != ActionKindVeto {
+			t.Errorf("expected second action to be veto for PR #503, got %+v", plan.Actions[1])
+		}
+	})
+
+	t.Run("caps concurrent reviews at maxConcurrentLLM", func(t *testing.T) {
+		origLimit := maxConcurrentLLM
+		maxConcurrentLLM = 2
+		t.Cleanup(func() { maxConcurrentLLM = origLimit })
+
+		runner := &mockRunner{
+			prs: []PullRequest{makePR(601), makePR(602), makePR(603), makePR(604), makePR(605)},
+		}
+
+		var inFlight atomic.Int32
+		var maxInFlight atomic.Int32
+		twoInFlight := make(chan struct{})
+		var once sync.Once
+
+		reviewer := &mockReviewer{
+			onReview: func(ctx context.Context, _ PullRequest, _ string) (bool, string, error) {
+				cur := inFlight.Add(1)
+				defer inFlight.Add(-1)
+
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				if cur >= 2 {
+					once.Do(func() { close(twoInFlight) })
+				}
+				select {
+				case <-twoInFlight:
+				case <-ctx.Done():
+					return false, "", ctx.Err()
+				}
+				return false, "safe", nil
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		plan, err := planExecution(ctx, cfg, runner, reviewer, nil, workflowmeta.Metadata{})
+		if err != nil {
+			t.Fatalf("planExecution failed: %v", err)
+		}
+
+		if got := maxInFlight.Load(); got != 2 {
+			t.Errorf("expected maxInFlight == 2, got %d", got)
+		}
+		if len(plan.Actions) != 5 {
+			t.Fatalf("expected 5 merge actions, got %d", len(plan.Actions))
+		}
+		for i, wantNum := range []int{601, 602, 603, 604, 605} {
+			if plan.Actions[i].Number != wantNum {
+				t.Errorf("action[%d].Number = %d, want %d", i, plan.Actions[i].Number, wantNum)
+			}
+		}
+	})
+
+	t.Run("fails closed when context is canceled", func(t *testing.T) {
+		origLimit := maxConcurrentLLM
+		maxConcurrentLLM = 1
+		t.Cleanup(func() { maxConcurrentLLM = origLimit })
+
+		runner := &mockRunner{
+			prs: []PullRequest{makePR(701), makePR(702)},
+		}
+		reviewer := &mockReviewer{
+			onReview: func(ctx context.Context, _ PullRequest, _ string) (bool, string, error) {
+				return false, "", ctx.Err()
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		plan, err := planExecution(ctx, cfg, runner, reviewer, nil, workflowmeta.Metadata{})
+		if err != nil {
+			t.Fatalf("planExecution failed: %v", err)
+		}
+		if len(plan.Actions) != 0 {
+			t.Fatalf("expected 0 planned actions on canceled context, got %+v", plan.Actions)
+		}
+		if len(plan.Results) != 2 || plan.Results[0].Action != ActionSkipped || plan.Results[1].Action != ActionSkipped {
+			t.Fatalf("expected 2 skipped results on canceled context, got %+v", plan.Results)
+		}
+	})
 }

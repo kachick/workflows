@@ -14,7 +14,7 @@ flowchart TD
     Diff["gh pr diff"]
     OSV{"OSV-Scanner diff (base branch osv-scanner.toml)"}
     SkipErr["Fail-closed: Record Skip for next poll"]
-    LLM{"Optional LLM veto (Gemini API via x-goog-api-key)"}
+    LLM{"Optional LLM veto (Gemini API via x-goog-api-key, concurrent)"}
     PlanFile["Write automerge-plan.json + has_actions / has_merges outputs"]
     SummaryNoAction["Write step summary (no writes needed)"]
   end
@@ -111,6 +111,7 @@ Preserve the following invariants when modifying or extending `automerge`:
   - `gemini-helium` defaults to `thinkingLevel: "high"`. Explicitly setting `thinkingLevel: "medium"` limits billed thinking tokens while keeping review quality for PR veto.
   - Both `gemini-thinking-level` and `gemini-service-tier` can be overridden per caller in `reusable-automerge.yml` (or via CLI flags / env vars). Passing an empty string (`''`) omits the field from the request JSON (for models that do not support it, or to use Standard tier).
   - Flex inference requests can wait 1-15 minutes, so the HTTP client uses a 20-minute timeout and retries only `429` / `503` responses (up to 3 times with exponential backoff). Client timeouts, `400` config errors, and network errors fail closed without retrying.
+  - During the plan phase, LLM veto calls run concurrently (up to 5 at a time) after OSV-Scanner checks finish, so Flex waits overlap across multiple pull requests before apply runs.
   - **Private repository caution**: Flex is cost-effective on public repositories with free GitHub-hosted runners. On private repositories with billed runners, waiting 1-15 minutes per PR can cost more in runner minutes than the API discount saves; reconsider `serviceTier: "flex"` and `timeout-minutes: 360` before using LLM veto on private repositories.
 - **Why OSV-Scanner runs before LLM veto**:
   - `osv-scanner` deterministically compares base and PR trees to catch newly introduced CVEs in supported lockfiles (`go.mod`, `Cargo.lock`, `package-lock.json`, etc.). Note that `flake.lock` is not directly supported by `osv-scanner` and is inspected by `nix-diff-closures` instead.

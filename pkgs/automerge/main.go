@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1597,6 +1598,12 @@ const (
 // Kept as a package variable so unit tests can override the delay without slow sleeps.
 var geminiRetryBaseInterval = 5 * time.Second
 
+// Why cap concurrent LLM veto calls at 5:
+// Gemini Flex inference can wait 1-15 minutes per PR, so running requests concurrently avoids
+// multiplying wait times across PRs. Capping concurrency avoids 429 bursts when many bot PRs accumulate.
+// Kept as a package variable so unit tests can verify concurrency limits deterministically.
+var maxConcurrentLLM = 5
+
 func NewGeminiReviewer(apiKey, model, thinkingLevel, serviceTier string) *GeminiReviewer {
 	return &GeminiReviewer{
 		APIKey:        apiKey,
@@ -2206,6 +2213,13 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 		return plan, nil
 	}
 
+	type llmTarget struct {
+		pr    PullRequest
+		diff  string
+		steps []EvaluationStep
+	}
+	var llmTargets []llmTarget
+
 	for _, item := range eligible {
 		func() {
 			pr := item.pr
@@ -2308,61 +2322,25 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 					})
 					return
 				}
-
-				fmt.Printf("Running LLM veto for PR #%d (%s)...\n", pr.Number, pr.Title)
-				veto, reason, err := reviewer.ReviewPR(ctx, pr, diff)
-				if err != nil {
-					fmt.Printf("Warning: LLM veto failed for PR #%d (%v). Skipping merge for next run.\n", pr.Number, err)
+				if reviewer == nil {
+					fmt.Printf("Warning: llm-veto is enabled, but no LLM reviewer is configured. Skipping merge for PR #%d.\n", pr.Number)
 					plan.Results = append(plan.Results, PRSummaryResult{
 						Number: pr.Number,
 						Title:  pr.Title,
 						Author: pr.Author.Login,
 						Action: ActionSkipped,
 						Source: SourceLLMVeto,
-						Reason: fmt.Sprintf("LLM veto failed: %s", summarizeError(err)),
+						Reason: "LLM reviewer is not configured",
 					})
 					return
 				}
 
-				if veto {
-					fmt.Printf("PR #%d (%s): VETOED by LLM veto: %s. Marking with %q label and skipping merge.\n", pr.Number, pr.Title, reason, vetoLabelName)
-					if hasLabel(pr, vetoLabelName) {
-						plan.Results = append(plan.Results, PRSummaryResult{
-							Number: pr.Number,
-							Title:  pr.Title,
-							Author: pr.Author.Login,
-							Action: ActionVetoed,
-							Source: SourceLLMVeto,
-							Reason: fmt.Sprintf("LLM veto: %s", reason),
-						})
-					} else {
-						vetoSteps := append(prSteps, EvaluationStep{
-							Name:    "LLM veto",
-							Status:  StepFailed,
-							Details: reason,
-						})
-						plan.Actions = append(plan.Actions, PlannedAction{
-							Kind:        ActionKindVeto,
-							Number:      pr.Number,
-							Title:       pr.Title,
-							Author:      pr.Author.Login,
-							HeadRefOID:  pr.HeadRefOID,
-							BaseRefName: pr.BaseRefName,
-							HasLabel:    false,
-							Source:      SourceLLMVeto,
-							Reason:      reason,
-							Steps:       completeSkippedSteps(vetoSteps, cfg),
-						})
-					}
-					return
-				}
-
-				fmt.Printf("PR #%d (%s): LLM veto passed: no risks detected (%s). Proceeding to merge.\n", pr.Number, pr.Title, reason)
-				prSteps = append(prSteps, EvaluationStep{
-					Name:    "LLM veto",
-					Status:  StepPassed,
-					Details: "no risks detected",
+				llmTargets = append(llmTargets, llmTarget{
+					pr:    pr,
+					diff:  diff,
+					steps: prSteps,
 				})
+				return
 			}
 
 			plan.Actions = append(plan.Actions, PlannedAction{
@@ -2376,6 +2354,123 @@ func planExecution(ctx context.Context, cfg *Config, runner CommandRunner, revie
 				Reason:      "eligible for merge",
 				Steps:       prSteps,
 			})
+		}()
+	}
+
+	if len(llmTargets) > 0 {
+		func() {
+			groupTitle := fmt.Sprintf("LLM veto (%d PRs)", len(llmTargets))
+			if len(llmTargets) == 1 {
+				groupTitle = "LLM veto (1 PR)"
+			}
+			startGroup(groupTitle)
+			defer endGroup()
+
+			type llmReviewResult struct {
+				veto   bool
+				reason string
+				err    error
+			}
+			results := make([]llmReviewResult, len(llmTargets))
+
+			limit := maxConcurrentLLM
+			if limit <= 0 {
+				limit = 1
+			}
+			sem := make(chan struct{}, limit)
+			var wg sync.WaitGroup
+
+			for i, target := range llmTargets {
+				fmt.Printf("Running LLM veto for PR #%d (%s)...\n", target.pr.Number, target.pr.Title)
+				wg.Go(func() {
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						results[i] = llmReviewResult{err: ctx.Err()}
+						return
+					}
+
+					veto, reason, err := reviewer.ReviewPR(ctx, target.pr, target.diff)
+					results[i] = llmReviewResult{
+						veto:   veto,
+						reason: reason,
+						err:    err,
+					}
+					fmt.Printf("Finished LLM veto for PR #%d (%s).\n", target.pr.Number, target.pr.Title)
+				})
+			}
+			wg.Wait()
+
+			for i, target := range llmTargets {
+				pr := target.pr
+				prSteps := target.steps
+				res := results[i]
+
+				if res.err != nil {
+					fmt.Printf("Warning: LLM veto failed for PR #%d (%v). Skipping merge for next run.\n", pr.Number, res.err)
+					plan.Results = append(plan.Results, PRSummaryResult{
+						Number: pr.Number,
+						Title:  pr.Title,
+						Author: pr.Author.Login,
+						Action: ActionSkipped,
+						Source: SourceLLMVeto,
+						Reason: fmt.Sprintf("LLM veto failed: %s", summarizeError(res.err)),
+					})
+					continue
+				}
+
+				if res.veto {
+					fmt.Printf("PR #%d (%s): VETOED by LLM veto: %s. Marking with %q label and skipping merge.\n", pr.Number, pr.Title, res.reason, vetoLabelName)
+					if hasLabel(pr, vetoLabelName) {
+						plan.Results = append(plan.Results, PRSummaryResult{
+							Number: pr.Number,
+							Title:  pr.Title,
+							Author: pr.Author.Login,
+							Action: ActionVetoed,
+							Source: SourceLLMVeto,
+							Reason: fmt.Sprintf("LLM veto: %s", res.reason),
+						})
+					} else {
+						vetoSteps := append(prSteps, EvaluationStep{
+							Name:    "LLM veto",
+							Status:  StepFailed,
+							Details: res.reason,
+						})
+						plan.Actions = append(plan.Actions, PlannedAction{
+							Kind:        ActionKindVeto,
+							Number:      pr.Number,
+							Title:       pr.Title,
+							Author:      pr.Author.Login,
+							HeadRefOID:  pr.HeadRefOID,
+							BaseRefName: pr.BaseRefName,
+							HasLabel:    false,
+							Source:      SourceLLMVeto,
+							Reason:      res.reason,
+							Steps:       completeSkippedSteps(vetoSteps, cfg),
+						})
+					}
+					continue
+				}
+
+				fmt.Printf("PR #%d (%s): LLM veto passed: no risks detected (%s). Proceeding to merge.\n", pr.Number, pr.Title, res.reason)
+				prSteps = append(prSteps, EvaluationStep{
+					Name:    "LLM veto",
+					Status:  StepPassed,
+					Details: "no risks detected",
+				})
+				plan.Actions = append(plan.Actions, PlannedAction{
+					Kind:        ActionKindMerge,
+					Number:      pr.Number,
+					Title:       pr.Title,
+					Author:      pr.Author.Login,
+					HeadRefOID:  pr.HeadRefOID,
+					BaseRefName: pr.BaseRefName,
+					Source:      SourceMerge,
+					Reason:      "eligible for merge",
+					Steps:       prSteps,
+				})
+			}
 		}()
 	}
 
