@@ -65,6 +65,7 @@ jobs:
     uses: kachick/workflows/.github/workflows/reusable-bump-flake-lock.yml@main
     with:
       app-id: ${{ vars.APP_ID }}
+      environment: bot # Optional: restrict APP_PRIVATE_KEY to a main-only GitHub Environment
       # Optional: run custom package to update related files (WORKFLOWS_FLAKE_REF matches this workflow SHA)
       fail-on-go-sum-change: true
       post-commit-lock-file: nix develop --command nix run "${WORKFLOWS_FLAKE_REF}#sync-go-version" -- .

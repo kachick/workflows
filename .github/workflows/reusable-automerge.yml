@@ -7,6 +7,11 @@ on:
         description: 'GitHub App ID or Client ID'
         required: true
         type: string
+      environment:
+        description: 'GitHub Actions environment name for scoping secrets (empty string runs without an environment)'
+        required: false
+        type: string
+        default: ''
       merge-method:
         description: 'Merge method for pull requests (squash, merge, or rebase)'
         required: false
@@ -65,6 +70,7 @@ jobs:
   automerge:
     name: Automerge
     if: github.repository_owner == 'kachick' # Specialized for personal use; skip on forks and other owners
+    environment: ${{ inputs.environment }}
     runs-on: ubuntu-26.04
     # Why 360 minutes: Public repos have free GitHub-hosted runners, and multiple PRs using
     # Gemini Flex inference (1-15m wait each) can exceed 60 minutes. Because the GitHub App

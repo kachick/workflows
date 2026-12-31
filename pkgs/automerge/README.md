@@ -158,6 +158,7 @@ jobs:
     uses: kachick/workflows/.github/workflows/reusable-automerge.yml@main
     with:
       app-id: ${{ vars.SAMU_APP_ID }}
+      environment: bot # Optional: restrict secrets to a main-only GitHub Environment
     secrets:
       APP_PRIVATE_KEY: ${{ secrets.SAMU_APP_PRIVATE_KEY }}
 ```
@@ -170,6 +171,7 @@ jobs:
     uses: kachick/workflows/.github/workflows/reusable-automerge.yml@main
     with:
       app-id: ${{ vars.SAMU_APP_ID }}
+      environment: bot # Optional: restrict secrets to a main-only GitHub Environment
       llm-veto: true
     secrets:
       APP_PRIVATE_KEY: ${{ secrets.SAMU_APP_PRIVATE_KEY }}

@@ -7,6 +7,11 @@ on:
         description: 'GitHub App ID or Client ID'
         required: true
         type: string
+      environment:
+        description: 'GitHub Actions environment name for scoping secrets (empty string runs without an environment)'
+        required: false
+        type: string
+        default: ''
       post-commit-lock-file:
         description: 'Command to run after updating flake.lock (e.g. nix run .#update-deps)'
         required: false
@@ -53,6 +58,7 @@ jobs:
   bump:
     name: Bump flake.lock
     if: github.repository_owner == 'kachick' # Specialized for personal use; skip on forks and other owners
+    environment: ${{ inputs.environment }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
