@@ -3,11 +3,16 @@ name: 🤖🆙❄️
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 on:
   schedule:
-    # 1st of every month at 05:29 UTC (14:29 JST)
+    # 1st of every month at 14:29 JST (05:29 UTC)
     # Minute and hour are distributed across repositories using CRC32
-    - cron: '29 5 1 * *'
+    - cron: '29 14 1 * *'
+      timezone: 'Asia/Tokyo'
   workflow_dispatch:
 
 jobs:
