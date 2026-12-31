@@ -15,12 +15,13 @@ flowchart TD
     OSV{"OSV-Scanner diff (base branch osv-scanner.toml)"}
     SkipErr["Fail-closed: Record Skip for next poll"]
     LLM{"Optional LLM veto (Gemini API via x-goog-api-key)"}
-    PlanFile["Write automerge-plan.json + has_actions output"]
+    PlanFile["Write automerge-plan.json + has_actions / has_merges outputs"]
     SummaryNoAction["Write step summary (no writes needed)"]
   end
 
   subgraph Apply["Apply phase (if has_actions == true, short-lived App token, no GEMINI_API_KEY)"]
-    Mint["Mint GitHub App token"]
+    Mint["Mint GitHub App token (contents/workflows: write only if has_merges)"]
+    Verify["Re-fetch PR and verify OPEN state, headRefOid, baseRefName"]
     Block["Add automerge:blocked + request reviewer + REQUEST_CHANGES"]
     Veto["Add automerge:vetoed + request reviewer + REQUEST_CHANGES"]
     Merge["gh pr merge (--delete-branch --match-head-commit headRefOid)"]
@@ -43,10 +44,10 @@ flowchart TD
   LLM -->|"missing key / timeout / error"| SkipErr
 
   PlanFile -->|"has_actions == false"| SummaryNoAction
-  PlanFile -->|"has_actions == true"| Mint
-  Mint -->|"block"| Block --> SummaryApplied
-  Mint -->|"veto"| Veto --> SummaryApplied
-  Mint -->|"merge"| Merge
+  PlanFile -->|"has_actions == true"| Mint --> Verify
+  Verify -->|"block"| Block --> SummaryApplied
+  Verify -->|"veto"| Veto --> SummaryApplied
+  Verify -->|"merge"| Merge
   Merge -->|"conflict / head mismatch"| MergeSkip --> SummaryApplied
   Merge -->|"merged"| Comment --> SummaryApplied
 ```
@@ -82,7 +83,7 @@ Preserve the following invariants when modifying or extending `automerge`:
 4. **Trusted Baseline & Credential Isolation**:
    - Differential vulnerability scans (`osv-scanner`) must always use configuration (`osv-scanner.toml`) from the trusted base branch, never from the patched PR tree.
    - Pass API keys via environment variables and HTTP headers (`x-goog-api-key`), never via CLI flags or URL query parameters where process tables (`ps`) or network error logs could expose them.
-   - Split evaluation (`--mode=plan`) and writes (`--mode=apply`) so the GitHub App token is minted only when at least one write action is needed and never lives during diff fetching, scanning, or LLM calls. The apply step never receives `GEMINI_API_KEY`, and merges pass `--match-head-commit <headRefOid>` so commits pushed between plan and apply fail closed.
+   - Split evaluation (`--mode=plan`) and writes (`--mode=apply`) so the GitHub App token is minted only when at least one write action is needed and never lives during Nix builds, diff fetching, scanning, or LLM calls. Request `contents: write` and `workflows: write` only when `has_merges` is true. The apply step runs the pre-built binary directly, never receives `GEMINI_API_KEY`, re-checks PR `OPEN` state, head SHA, and base branch before each write, and merges with `--match-head-commit <headRefOid>` so changes between plan and apply fail closed.
 
 ## Implementation Limits & Operational Choices
 

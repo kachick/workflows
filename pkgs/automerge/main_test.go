@@ -213,6 +213,7 @@ const validRenovateBody = "This PR contains the following updates:\n\n| Package 
 
 type mockRunner struct {
 	prs                  []PullRequest
+	preserveEmptyState   bool
 	fetchPRResponses     map[int][]*PullRequest
 	fetchPRErrOn         map[int]error
 	fetchPRCalls         map[int]int
@@ -251,14 +252,27 @@ func (m *mockRunner) FetchPR(ctx context.Context, number int) (*PullRequest, err
 
 	if responses, ok := m.fetchPRResponses[number]; ok && len(responses) > 0 {
 		callIdx := m.fetchPRCalls[number] - 1
+		var resp *PullRequest
 		if callIdx < len(responses) {
-			return responses[callIdx], nil
+			resp = responses[callIdx]
+		} else {
+			resp = responses[len(responses)-1]
 		}
-		return responses[len(responses)-1], nil
+		if resp == nil {
+			return nil, nil
+		}
+		cp := *resp
+		if !m.preserveEmptyState && cp.State == "" {
+			cp.State = "OPEN"
+		}
+		return &cp, nil
 	}
 
 	for _, pr := range m.prs {
 		if pr.Number == number {
+			if !m.preserveEmptyState && pr.State == "" {
+				pr.State = "OPEN"
+			}
 			return &pr, nil
 		}
 	}
@@ -3286,4 +3300,98 @@ func TestApplyActionTOCTOU(t *testing.T) {
 				runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
 		}
 	})
+
+	for _, kind := range []ActionKind{ActionKindMerge, ActionKindBlock, ActionKindVeto} {
+		for _, state := range []string{"CLOSED", "MERGED", ""} {
+			t.Run(fmt.Sprintf("%s skips when PR state is %q", kind, state), func(t *testing.T) {
+				runner := &mockRunner{
+					preserveEmptyState: true,
+					prs: []PullRequest{
+						{
+							Number:            307,
+							State:             state,
+							Title:             "Closed or merged PR",
+							Body:              validRenovateBody,
+							Author:            Author{Login: "app/renovate"},
+							HeadRefOID:        "sha307",
+							BaseRefName:       "main",
+							Mergeable:         "MERGEABLE",
+							StatusCheckRollup: validChecks,
+						},
+					},
+				}
+				action := PlannedAction{
+					Kind:        kind,
+					Number:      307,
+					Title:       "Closed or merged PR",
+					Author:      "app/renovate",
+					HeadRefOID:  "sha307",
+					BaseRefName: "main",
+					Source:      SourceLLMVeto,
+					Reason:      "risk",
+				}
+				res := applyAction(context.Background(), cfg, runner, action, meta)
+				if res.Action != ActionSkipped {
+					t.Fatalf("expected Skipped for state %q, got %+v", state, res)
+				}
+				if len(runner.mergedPRs) != 0 || len(runner.addedLabels) != 0 ||
+					len(runner.requestedChanges) != 0 || len(runner.requestedReviewers) != 0 {
+					t.Errorf("expected no writes for state %q, got merged=%v labels=%v reviews=%v reviewers=%v",
+						state, runner.mergedPRs, runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
+				}
+			})
+		}
+	}
+
+	t.Run("veto skips when PR became draft after plan", func(t *testing.T) {
+		runner := &mockRunner{
+			prs: []PullRequest{
+				{
+					Number:            308,
+					State:             "OPEN",
+					Title:             "Now draft PR",
+					Body:              validRenovateBody,
+					Author:            Author{Login: "app/renovate"},
+					HeadRefOID:        "sha308",
+					BaseRefName:       "main",
+					IsDraft:           true,
+					Mergeable:         "MERGEABLE",
+					StatusCheckRollup: validChecks,
+				},
+			},
+		}
+		action := PlannedAction{
+			Kind:        ActionKindVeto,
+			Number:      308,
+			Title:       "Now draft PR",
+			Author:      "app/renovate",
+			HeadRefOID:  "sha308",
+			BaseRefName: "main",
+			Source:      SourceLLMVeto,
+			Reason:      "risk",
+		}
+		res := applyAction(context.Background(), cfg, runner, action, meta)
+		if res.Action != ActionSkipped || res.Source != SourceDraft {
+			t.Fatalf("expected Skipped/Draft, got %+v", res)
+		}
+		if len(runner.addedLabels) != 0 || len(runner.requestedChanges) != 0 || len(runner.requestedReviewers) != 0 {
+			t.Errorf("expected no writes for draft PR, got labels=%v reviews=%v reviewers=%v",
+				runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
+		}
+	})
+}
+
+func TestPlanHasMerges(t *testing.T) {
+	if planHasMerges(nil) {
+		t.Error("expected false for nil plan")
+	}
+	if planHasMerges(&ExecutionPlan{}) {
+		t.Error("expected false for empty plan")
+	}
+	if planHasMerges(&ExecutionPlan{Actions: []PlannedAction{{Kind: ActionKindBlock}, {Kind: ActionKindVeto}}}) {
+		t.Error("expected false when only block and veto actions exist")
+	}
+	if !planHasMerges(&ExecutionPlan{Actions: []PlannedAction{{Kind: ActionKindBlock}, {Kind: ActionKindMerge}}}) {
+		t.Error("expected true when a merge action exists")
+	}
 }

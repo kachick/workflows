@@ -110,8 +110,12 @@ jobs:
             FLAKE_REF="."
           fi
 
+          # Build before minting the App token so the apply step runs the binary directly
+          # without starting nix while a write token is in the environment.
+          nix build --out-link "${RUNNER_TEMP}/automerge-pkg" "${FLAKE_REF}#automerge"
+
           # Pass GEMINI_API_KEY via env rather than --gemini-api-key to keep it out of process arguments (ps)
-          nix run "${FLAKE_REF}#automerge" -- \
+          "${RUNNER_TEMP}/automerge-pkg/bin/automerge" \
             --mode=plan \
             --plan-file="${RUNNER_TEMP}/automerge-plan.json" \
             --merge-method="${MERGE_METHOD}" \
@@ -132,16 +136,21 @@ jobs:
           # As of Dec 2026, the public preview requires a private org-owned app and workflows in the same org.
           # https://github.com/orgs/community/discussions/215945
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          permission-contents: write
+          # Request contents: write and workflows: write only when at least one merge is planned;
+          # empty inputs are omitted by create-github-app-token while fixed permissions below keep least privilege.
+          permission-contents: ${{ steps.plan.outputs.has_merges == 'true' && 'write' || '' }}
           permission-pull-requests: write
           permission-checks: read
           permission-statuses: read
-          permission-workflows: write
+          permission-workflows: ${{ steps.plan.outputs.has_merges == 'true' && 'write' || '' }}
           # Required because repository labels (gh label create) belong to the Issues API in GitHub REST
           permission-issues: write
 
       - name: Apply automerge actions
         if: steps.plan.outputs.has_actions == 'true'
+        # Cap step duration independently from the 360-minute job timeout so a hung API call
+        # cannot keep the write App token alive longer than needed before post-step revocation.
+        timeout-minutes: 10
         env:
           GH_TOKEN: ${{ steps.publish-token.outputs.token }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -153,13 +162,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -n "${WORKFLOW_REPOSITORY}" ] && [ -n "${WORKFLOW_SHA}" ]; then
-            FLAKE_REF="github:${WORKFLOW_REPOSITORY}/${WORKFLOW_SHA}"
-          else
-            FLAKE_REF="."
-          fi
-
-          nix run "${FLAKE_REF}#automerge" -- \
+          "${RUNNER_TEMP}/automerge-pkg/bin/automerge" \
             --mode=apply \
             --plan-file="${RUNNER_TEMP}/automerge-plan.json" \
             --merge-method="${MERGE_METHOD}" \

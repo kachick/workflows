@@ -150,6 +150,7 @@ type ExecutionPlan struct {
 
 type PullRequest struct {
 	Number            int               `json:"number"`
+	State             string            `json:"state"`
 	Title             string            `json:"title"`
 	Body              string            `json:"body"`
 	Author            Author            `json:"author"`
@@ -220,7 +221,7 @@ func (r *DefaultCommandRunner) FetchOpenPRs(ctx context.Context) ([]PullRequest,
 	cmd := exec.CommandContext(ctx, "gh", "pr", "list",
 		"--state", "open",
 		"--limit", "100",
-		"--json", "number,title,body,author,headRefOid,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
+		"--json", "number,state,title,body,author,headRefOid,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
 	)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -240,7 +241,7 @@ func (r *DefaultCommandRunner) FetchOpenPRs(ctx context.Context) ([]PullRequest,
 
 func (r *DefaultCommandRunner) FetchPR(ctx context.Context, number int) (*PullRequest, error) {
 	cmd := exec.CommandContext(ctx, "gh", "pr", "view", strconv.Itoa(number),
-		"--json", "number,title,body,author,headRefOid,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
+		"--json", "number,state,title,body,author,headRefOid,isDraft,mergeable,statusCheckRollup,labels,baseRefName,latestReviews",
 	)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -2406,11 +2407,14 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 	}
 
 	latestPR, err := runner.FetchPR(ctx, action.Number)
-	if err != nil || latestPR == nil || latestPR.HeadRefOID != action.HeadRefOID || latestPR.BaseRefName != action.BaseRefName {
+	if err != nil || latestPR == nil || latestPR.State != "OPEN" || latestPR.HeadRefOID != action.HeadRefOID || latestPR.BaseRefName != action.BaseRefName {
 		if err != nil {
 			fmt.Printf("Warning: failed to re-fetch PR #%d before apply (%v). Skipping for next poll.\n", action.Number, err)
 		} else if latestPR == nil {
 			fmt.Printf("Warning: re-fetch returned empty PR #%d before apply. Skipping for next poll.\n", action.Number)
+		} else if latestPR.State != "OPEN" {
+			fmt.Printf("PR #%d (%s): state is %q instead of OPEN before apply. Skipping for next poll.\n",
+				action.Number, action.Title, latestPR.State)
 		} else if latestPR.HeadRefOID != action.HeadRefOID {
 			fmt.Printf("PR #%d (%s): head changed between plan (%s) and apply (%s). Skipping for next poll.\n",
 				action.Number, action.Title, action.HeadRefOID, latestPR.HeadRefOID)
@@ -2424,7 +2428,7 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 			Author: action.Author,
 			Action: ActionSkipped,
 			Source: action.Source,
-			Reason: "planned head or base branch changed or could not be verified; retry on next poll",
+			Reason: "planned PR state, head, or base branch changed or could not be verified; retry on next poll",
 		}
 	}
 
@@ -2523,6 +2527,17 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 		}
 
 	default:
+		if latestPR.IsDraft {
+			fmt.Printf("PR #%d (%s): converted to draft before veto apply. Skipping for next poll.\n", action.Number, action.Title)
+			return PRSummaryResult{
+				Number: action.Number,
+				Title:  action.Title,
+				Author: action.Author,
+				Action: ActionSkipped,
+				Source: SourceDraft,
+				Reason: "PR is a draft",
+			}
+		}
 		var summaryReason string
 		var reviewHeader string
 		var retryHint string
@@ -2563,6 +2578,18 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 			Reason: summaryReason,
 		}
 	}
+}
+
+func planHasMerges(plan *ExecutionPlan) bool {
+	if plan == nil {
+		return false
+	}
+	for _, action := range plan.Actions {
+		if action.Kind == ActionKindMerge {
+			return true
+		}
+	}
+	return false
 }
 
 func applyPlan(ctx context.Context, cfg *Config, runner CommandRunner, plan *ExecutionPlan, meta workflowmeta.Metadata) []PRSummaryResult {
@@ -2641,6 +2668,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		hasActions := len(plan.Actions) > 0
 		if err := writeGitHubOutput("has_actions", strconv.FormatBool(hasActions)); err != nil {
+			return fmt.Errorf("failed to write GITHUB_OUTPUT: %w", err)
+		}
+		if err := writeGitHubOutput("has_merges", strconv.FormatBool(planHasMerges(plan))); err != nil {
 			return fmt.Errorf("failed to write GITHUB_OUTPUT: %w", err)
 		}
 		if !hasActions {
