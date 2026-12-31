@@ -28,6 +28,27 @@ Exit non-zero on warnings as well as errors (or output JSON):
 nix run github:kachick/workflows#doctor -- --strict --format json .
 ```
 
+## Multi-Repository Rollout
+
+Discover dependent repositories from GitHub without relying on local clones, sync them in parallel, and run one built `doctor` binary across all targets with `git x repos`:
+
+```console
+# 1. List active repositories referencing kachick/workflows
+gh api graphql -f query='{ viewer { repositories(first: 100, affiliations: [OWNER], isArchived: false, isFork: false) { nodes { nameWithOwner workflows: object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name object { ... on Blob { text } } } } } } } } }' \
+  --jq '{repos: ([.data.viewer.repositories.nodes[] | select(.workflows != null) | select([.workflows.entries[] | (.object.text // "") | contains("kachick/workflows")] | any) | .nameWithOwner] + ["kachick/workflows"] | unique)}' \
+  > targets.json
+
+# 2. Clone missing repositories and fast-forward clean default branches
+git x repos sync --config targets.json --jobs 8
+
+# 3. Build doctor once and check every repository in parallel
+doctor_bin="$(nix build --no-link --print-out-paths .#doctor)/bin/doctor"
+git x repos exec --config targets.json --jobs 8 --json -- "${doctor_bin}" --format json .
+
+# 4. After editing flagged workflows, verify and commit only modified repositories
+git x repos exec --config targets.json --dirty --jobs 8 -- git status --short
+```
+
 ## Rules
 
 | Rule                                  | Severity | Target                         | Meaning                                                                   |
