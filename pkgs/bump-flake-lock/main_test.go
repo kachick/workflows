@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -133,6 +135,33 @@ func TestParseConfigFlagPrecedenceAndValidation(t *testing.T) {
 			t.Fatal("expected error for branch-name starting with '-', got nil")
 		}
 	})
+
+	t.Run("mode and plan-file validation", func(t *testing.T) {
+		cfg, err := parseConfig([]string{})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.Mode != ModeAll {
+			t.Errorf("expected default mode %q, got %q", ModeAll, cfg.Mode)
+		}
+
+		for _, mode := range []string{ModePlan, ModeApply} {
+			if _, err := parseConfig([]string{"--mode=" + mode}); err == nil {
+				t.Errorf("expected error for mode %s without --plan-file, got nil", mode)
+			}
+			cfg, err := parseConfig([]string{"--mode=" + mode, "--plan-file=/tmp/plan.json"})
+			if err != nil {
+				t.Fatalf("mode %s with plan-file: unexpected error: %v", mode, err)
+			}
+			if cfg.Mode != mode || cfg.PlanFile != "/tmp/plan.json" {
+				t.Errorf("got mode=%q plan-file=%q", cfg.Mode, cfg.PlanFile)
+			}
+		}
+
+		if _, err := parseConfig([]string{"--mode=invalid"}); err == nil {
+			t.Error("expected error for invalid mode, got nil")
+		}
+	})
 }
 
 type fakeBumpRunner struct {
@@ -210,7 +239,11 @@ func TestExecuteWorkflows(t *testing.T) {
 	})
 
 	t.Run("creates suffixed PR when none is open and reuses matching open PR branch", func(t *testing.T) {
-		const listCmd = "gh pr list --author @me --state open --limit 100 --json headRefName"
+		const (
+			listCmd  = "gh pr list --author @me --state open --limit 100 --json headRefName"
+			headSHA  = "0123456789abcdef0123456789abcdef01234567"
+			namesCmd = "git -c core.quotePath=false diff --no-renames --name-only origin/main.."
+		)
 		fixedSuffix := func() (string, error) { return "a1b2c3", nil }
 
 		for _, tc := range []struct {
@@ -222,25 +255,25 @@ func TestExecuteWorkflows(t *testing.T) {
 			{
 				name:       "create new suffixed PR when no open PR exists",
 				openPRJSON: `[]`,
-				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock-a1b2c3 --force",
+				wantPush:   "git push origin " + headSHA + ":refs/heads/bot-update-flake-lock-a1b2c3 --force",
 				wantPRCall: "gh pr create --base main --head bot-update-flake-lock-a1b2c3",
 			},
 			{
 				name:       "ignore unrelated branch sharing prefix and create new suffixed PR",
 				openPRJSON: `[{"headRefName":"bot-update-flake-lock-extra"}]`,
-				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock-a1b2c3 --force",
+				wantPush:   "git push origin " + headSHA + ":refs/heads/bot-update-flake-lock-a1b2c3 --force",
 				wantPRCall: "gh pr create --base main --head bot-update-flake-lock-a1b2c3",
 			},
 			{
 				name:       "reuse legacy fixed branch name when open",
 				openPRJSON: `[{"headRefName":"bot-update-flake-lock"}]`,
-				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock --force",
+				wantPush:   "git push origin " + headSHA + ":refs/heads/bot-update-flake-lock --force",
 				wantPRCall: "gh pr edit bot-update-flake-lock --body",
 			},
 			{
 				name:       "reuse existing suffixed open PR branch",
 				openPRJSON: `[{"headRefName":"bot-update-flake-lock-dead01"}]`,
-				wantPush:   "git push origin HEAD:refs/heads/bot-update-flake-lock-dead01 --force",
+				wantPush:   "git push origin " + headSHA + ":refs/heads/bot-update-flake-lock-dead01 --force",
 				wantPRCall: "gh pr edit bot-update-flake-lock-dead01 --body",
 			},
 		} {
@@ -251,6 +284,8 @@ func TestExecuteWorkflows(t *testing.T) {
 						"git rev-list --count origin/main..": "1",
 						"git diff origin/main..":             "diff",
 						"git log --format=%B origin/main..":  "msg",
+						"git rev-parse HEAD":                 headSHA,
+						namesCmd:                             "flake.lock\n",
 						listCmd:                              tc.openPRJSON,
 					},
 				}
@@ -278,12 +313,15 @@ func TestExecuteWorkflows(t *testing.T) {
 	})
 
 	t.Run("fails closed before push when listing open PRs fails", func(t *testing.T) {
+		const headSHA = "0123456789abcdef0123456789abcdef01234567"
 		runner := &fakeBumpRunner{
 			outputs: map[string]string{
 				"git rev-parse --abbrev-ref HEAD":    "main",
 				"git rev-list --count origin/main..": "1",
 				"git diff origin/main..":             "diff",
 				"git log --format=%B origin/main..":  "msg",
+				"git rev-parse HEAD":                 headSHA,
+				"git -c core.quotePath=false diff --no-renames --name-only origin/main..": "flake.lock\n",
 			},
 		}
 		cfg := &Config{BranchName: "bot-update-flake-lock", PRTitle: "Bump"}
@@ -298,16 +336,19 @@ func TestExecuteWorkflows(t *testing.T) {
 	})
 
 	t.Run("commits pushes and opens PR before failing on go.sum change", func(t *testing.T) {
+		const headSHA = "0123456789abcdef0123456789abcdef01234567"
 		runner := &fakeBumpRunner{
 			outputs: map[string]string{
-				"git rev-parse --abbrev-ref HEAD":                                     "main",
-				"git status --porcelain":                                              " M pkgs/resume/go.sum",
-				"git diff --cached":                                                   "diff --git a/pkgs/resume/go.sum b/pkgs/resume/go.sum",
-				"git diff --cached --name-only":                                       "pkgs/resume/go.mod\npkgs/resume/go.sum\n",
-				"git rev-list --count origin/main..":                                  "1",
-				"git diff origin/main..":                                              "diff",
-				"git log --format=%B origin/main..":                                   "msg",
-				"gh pr list --author @me --state open --limit 100 --json headRefName": `[]`,
+				"git rev-parse --abbrev-ref HEAD":    "main",
+				"git status --porcelain":             " M pkgs/resume/go.sum",
+				"git diff --cached":                  "diff --git a/pkgs/resume/go.sum b/pkgs/resume/go.sum",
+				"git diff --cached --name-only":      "pkgs/resume/go.mod\npkgs/resume/go.sum\n",
+				"git rev-list --count origin/main..": "1",
+				"git diff origin/main..":             "diff",
+				"git log --format=%B origin/main..":  "msg",
+				"git rev-parse HEAD":                 headSHA,
+				"git -c core.quotePath=false diff --no-renames --name-only origin/main..": "flake.lock\npkgs/resume/go.sum\n",
+				"gh pr list --author @me --state open --limit 100 --json headRefName":     `[]`,
 			},
 		}
 		cfg := &Config{
@@ -337,6 +378,137 @@ func TestExecuteWorkflows(t *testing.T) {
 			t.Errorf("expected push (%v) and PR create (%v) before returning error; calls: %v", pushed, created, runner.calls)
 		}
 	})
+}
+
+func TestPlanAndApplyTwoPhase(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "false")
+	const headSHA = "abcdef0123456789abcdef0123456789abcdef01"
+
+	t.Run("plan performs no network writes and apply pushes verified commit", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		planFile := filepath.Join(tmpDir, "bump-plan.json")
+
+		planRunner := &fakeBumpRunner{
+			outputs: map[string]string{
+				"git rev-parse --abbrev-ref HEAD":    "main",
+				"git status --porcelain":             " M .github/workflows/ci.yml\n M go.sum",
+				"git diff --cached":                  "diff",
+				"git diff --cached --name-only":      ".github/workflows/ci.yml\ngo.sum\n",
+				"git rev-list --count origin/main..": "2",
+				"git diff origin/main..":             "diff",
+				"git log --format=%B origin/main..":  "msg",
+				"git rev-parse HEAD":                 headSHA,
+				"git -c core.quotePath=false diff --no-renames --name-only origin/main..": "flake.lock\n.github/workflows/ci.yml\ngo.sum\n",
+			},
+		}
+		planCfg := &Config{
+			Mode:              ModePlan,
+			PlanFile:          planFile,
+			BranchName:        "bot-update-flake-lock",
+			PostCommand:       "task selfup",
+			PostCommitTitle:   "Sync CI",
+			FailOnGoSumChange: true,
+			PRTitle:           "Bump",
+		}
+
+		plan, err := planUpdate(context.Background(), planCfg, planRunner, fakeLeakChecker{})
+		if err != nil {
+			t.Fatalf("planUpdate failed: %v", err)
+		}
+		for _, c := range planRunner.calls {
+			if strings.HasPrefix(c, "git push") || strings.HasPrefix(c, "gh ") {
+				t.Errorf("planUpdate must not invoke push or gh, saw %q", c)
+			}
+		}
+		if !plan.HasChanges || !plan.HasWorkflowChanges || !plan.GoSumChanged || plan.HeadCommit != headSHA || plan.DefaultBranch != "main" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+
+		if err := writePlanFile(planFile, plan); err != nil {
+			t.Fatalf("writePlanFile failed: %v", err)
+		}
+		loaded, err := readPlanFile(planFile)
+		if err != nil {
+			t.Fatalf("readPlanFile failed: %v", err)
+		}
+
+		applyRunner := &fakeBumpRunner{
+			outputs: map[string]string{
+				"git rev-parse HEAD": headSHA,
+				"gh pr list --author @me --state open --limit 100 --json headRefName": `[]`,
+			},
+		}
+		applyCfg := &Config{
+			Mode:       ModeApply,
+			PlanFile:   planFile,
+			BranchName: "bot-update-flake-lock",
+		}
+		err = applyUpdate(context.Background(), applyCfg, applyRunner, loaded, func() (string, error) {
+			return "a1b2c3", nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "go.sum") {
+			t.Fatalf("expected go.sum error after PR creation, got %v", err)
+		}
+
+		wantPush := "git push origin " + headSHA + ":refs/heads/bot-update-flake-lock-a1b2c3 --force"
+		var foundPush, foundCreate bool
+		for _, c := range applyRunner.calls {
+			if c == wantPush {
+				foundPush = true
+			}
+			if strings.HasPrefix(c, "gh pr create --base main --head bot-update-flake-lock-a1b2c3 --title Bump") {
+				foundCreate = true
+			}
+		}
+		if !foundPush || !foundCreate {
+			t.Errorf("expected push (%v) and create (%v), got calls: %v", foundPush, foundCreate, applyRunner.calls)
+		}
+	})
+
+	t.Run("apply fails closed when HEAD commit changed since plan", func(t *testing.T) {
+		applyRunner := &fakeBumpRunner{
+			outputs: map[string]string{
+				"git rev-parse HEAD": "ffffffffffffffffffffffffffffffffffffffff",
+			},
+		}
+		plan := &ExecutionPlan{
+			HasChanges:    true,
+			DefaultBranch: "main",
+			HeadCommit:    headSHA,
+			CommitCount:   1,
+			PRTitle:       "Bump",
+			PRBody:        "Body",
+		}
+		cfg := &Config{Mode: ModeApply, BranchName: "bot-update-flake-lock"}
+		if err := applyUpdate(context.Background(), cfg, applyRunner, plan, defaultRandomHex6); err == nil {
+			t.Fatal("expected error when HEAD commit changed between plan and apply, got nil")
+		}
+		for _, c := range applyRunner.calls {
+			if strings.HasPrefix(c, "git push") || strings.HasPrefix(c, "gh ") {
+				t.Errorf("must not push or call gh on HEAD mismatch, saw %q", c)
+			}
+		}
+	})
+
+	t.Run("readPlanFile rejects unknown JSON fields", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		badPlan := filepath.Join(tmpDir, "bad-plan.json")
+		if err := os.WriteFile(badPlan, []byte(`{"hasChanges":true,"unexpected":1}`), 0o600); err != nil {
+			t.Fatalf("failed to write bad plan: %v", err)
+		}
+		if _, err := readPlanFile(badPlan); err == nil {
+			t.Fatal("expected error for unknown JSON field, got nil")
+		}
+	})
+}
+
+func TestHasWorkflowFileChanges(t *testing.T) {
+	if !hasWorkflowFileChanges("flake.lock\n.github/workflows/ci.yml\n") {
+		t.Error("expected true when .github/workflows/ file changed")
+	}
+	if hasWorkflowFileChanges("flake.lock\n.github/renovate.jsonc\n.github/workflows-backup/ci.yml\n") {
+		t.Error("expected false when no .github/workflows/ file changed")
+	}
 }
 
 func TestHasGoSumChange(t *testing.T) {

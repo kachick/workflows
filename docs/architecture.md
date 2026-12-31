@@ -32,7 +32,8 @@ Pull request jobs (`nix-diff-closures`, `betterleaks`, `cleanup-ghcr-staging`, `
 ```mermaid
 flowchart TD
   subgraph Scheduled["Default branch (schedule / workflow_dispatch)"]
-    Bump["bump-flake-lock (GitHub App token)"]
+    BumpPlan["bump-flake-lock plan (no App token, nix build + update + post-command + leakcheck)"]
+    BumpApply["bump-flake-lock apply (short-lived App token, only if has_actions)"]
     AutomergePlan["automerge plan (read-only github.token + optional GEMINI_API_KEY)"]
     AutomergeApply["automerge apply (short-lived App token, only if has_actions)"]
   end
@@ -50,7 +51,8 @@ flowchart TD
     Gemini["Google Gemini API (optional LLM veto)"]
   end
 
-  Bump -->|"create or update PR"| GitHub
+  BumpPlan -->|"bump-flake-lock-plan.json (if has_actions)"| BumpApply
+  BumpApply -->|"push verified commit + create or update PR"| GitHub
   GitHub -->|"pull_request event"| NixDiff
   GitHub -->|"pull_request / push event"| LeakScan
   NixDiff -->|"POST /v1/querybatch"| OSV

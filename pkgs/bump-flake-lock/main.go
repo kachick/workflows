@@ -19,7 +19,15 @@ import (
 	"github.com/kachick/workflows/internal/workflowmeta"
 )
 
+const (
+	ModeAll   = "all"
+	ModePlan  = "plan"
+	ModeApply = "apply"
+)
+
 type Config struct {
+	Mode              string
+	PlanFile          string
 	BranchName        string
 	FlakeInputs       []string
 	PostCommand       string
@@ -30,6 +38,17 @@ type Config struct {
 	PRBody            string
 	GitUserName       string
 	GitUserEmail      string
+}
+
+type ExecutionPlan struct {
+	HasChanges         bool   `json:"hasChanges"`
+	HasWorkflowChanges bool   `json:"hasWorkflowChanges,omitempty"`
+	DefaultBranch      string `json:"defaultBranch,omitempty"`
+	HeadCommit         string `json:"headCommit,omitempty"`
+	CommitCount        int    `json:"commitCount,omitempty"`
+	PRTitle            string `json:"prTitle,omitempty"`
+	PRBody             string `json:"prBody,omitempty"`
+	GoSumChanged       bool   `json:"goSumChanged,omitempty"`
 }
 
 type commandRunner interface {
@@ -149,7 +168,36 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return execute(ctx, cfg, defaultCommandRunner{}, &leakcheck.BetterleaksChecker{})
+
+	runner := defaultCommandRunner{}
+	checker := &leakcheck.BetterleaksChecker{}
+
+	if cfg.Mode == ModeApply {
+		plan, err := readPlanFile(cfg.PlanFile)
+		if err != nil {
+			return err
+		}
+		return applyUpdate(ctx, cfg, runner, plan, defaultRandomHex6)
+	}
+
+	if cfg.Mode == ModePlan {
+		plan, err := planUpdate(ctx, cfg, runner, checker)
+		if err != nil {
+			return err
+		}
+		if err := writePlanFile(cfg.PlanFile, plan); err != nil {
+			return err
+		}
+		if err := writeGitHubOutput("has_actions", strconv.FormatBool(plan.HasChanges)); err != nil {
+			return fmt.Errorf("failed to write GITHUB_OUTPUT: %w", err)
+		}
+		if err := writeGitHubOutput("has_workflow_changes", strconv.FormatBool(plan.HasWorkflowChanges)); err != nil {
+			return fmt.Errorf("failed to write GITHUB_OUTPUT: %w", err)
+		}
+		return nil
+	}
+
+	return execute(ctx, cfg, runner, checker)
 }
 
 func parseConfig(args []string) (*Config, error) {
@@ -157,6 +205,8 @@ func parseConfig(args []string) (*Config, error) {
 
 	cfg := &Config{}
 	var flakeInputsRaw string
+	fs.StringVar(&cfg.Mode, "mode", ModeAll, "Execution mode (all, plan, or apply)")
+	fs.StringVar(&cfg.PlanFile, "plan-file", "", "Path to JSON plan file for plan/apply modes")
 	fs.StringVar(&cfg.BranchName, "branch-name", "bot-update-flake-lock", "Branch name to push changes to")
 	fs.StringVar(&flakeInputsRaw, "flake-inputs", "", "Space- or comma-separated flake inputs to update (empty updates all)")
 	fs.StringVar(&cfg.PostCommand, "post-command", "", "Command to run after updating flake.lock")
@@ -221,6 +271,14 @@ func parseConfig(args []string) (*Config, error) {
 		if env := os.Getenv("PR_BODY"); env != "" {
 			cfg.PRBody = env
 		}
+	}
+
+	validModes := map[string]bool{ModeAll: true, ModePlan: true, ModeApply: true}
+	if !validModes[cfg.Mode] {
+		return nil, fmt.Errorf("invalid mode: %q (must be all, plan, or apply)", cfg.Mode)
+	}
+	if (cfg.Mode == ModePlan || cfg.Mode == ModeApply) && strings.TrimSpace(cfg.PlanFile) == "" {
+		return nil, fmt.Errorf("--plan-file is required when --mode=%s", cfg.Mode)
 	}
 
 	cfg.BranchName = strings.TrimSpace(cfg.BranchName)
@@ -336,6 +394,50 @@ func resolvePRBranch(
 	return fmt.Sprintf("%s-%s", baseBranch, suffix), false, nil
 }
 
+func appendFile(filePath string, content string) error {
+	f, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(content)
+	return err
+}
+
+func writeGitHubOutput(key, value string) error {
+	outputFile := os.Getenv("GITHUB_OUTPUT")
+	if outputFile == "" {
+		return nil
+	}
+	return appendFile(outputFile, fmt.Sprintf("%s=%s\n", key, value))
+}
+
+func writePlanFile(filePath string, plan *ExecutionPlan) error {
+	if plan == nil {
+		plan = &ExecutionPlan{}
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return fmt.Errorf("failed to marshal execution plan: %w", err)
+	}
+	if err := os.WriteFile(filePath, data, 0o600); err != nil {
+		return fmt.Errorf("failed to write plan file %q: %w", filePath, err)
+	}
+	return nil
+}
+
+func readPlanFile(filePath string) (*ExecutionPlan, error) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read plan file %q: %w", filePath, err)
+	}
+	var plan ExecutionPlan
+	if err := json.Unmarshal(data, &plan, json.RejectUnknownMembers(true)); err != nil {
+		return nil, fmt.Errorf("failed to parse plan file %q: %w", filePath, err)
+	}
+	return &plan, nil
+}
+
 func execute(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker) error {
 	return executeWithSuffix(ctx, cfg, runner, checker, defaultRandomHex6)
 }
@@ -350,7 +452,21 @@ func hasGoSumChange(namesOutput string) bool {
 	return false
 }
 
-func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker, randomSuffix func() (string, error)) error {
+func hasWorkflowFileChanges(namesOutput string) bool {
+	for line := range strings.SplitSeq(namesOutput, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		cleaned := path.Clean(trimmed)
+		if strings.HasPrefix(cleaned, ".github/workflows/") {
+			return true
+		}
+	}
+	return false
+}
+
+func planUpdate(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker) (*ExecutionPlan, error) {
 	env := gitEnv(cfg)
 
 	// Capture checked-out branch before switching so repositories with non-"main" default branches
@@ -358,27 +474,27 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 	initialBranch, _ := runner.Output(ctx, env, "git", "rev-parse", "--abbrev-ref", "HEAD")
 
 	if err := runner.Run(ctx, env, "git", "switch", "-C", cfg.BranchName); err != nil {
-		return fmt.Errorf("failed to switch branch to %s: %w", cfg.BranchName, err)
+		return nil, fmt.Errorf("failed to switch branch to %s: %w", cfg.BranchName, err)
 	}
 
 	if err := runner.Run(ctx, env, "nix", buildUpdateArgs(cfg.FlakeInputs)...); err != nil {
-		return fmt.Errorf("failed to update flake.lock: %w", err)
+		return nil, fmt.Errorf("failed to update flake.lock: %w", err)
 	}
 
 	goSumChanged := false
 	if cfg.PostCommand != "" {
-		// Avoid passing powerful GitHub tokens to external post-update commands.
+		// Avoid passing powerful GitHub tokens to external post-update commands (defense in depth for --mode=all).
 		postEnv := filterEnv(env, "GITHUB_TOKEN=", "GH_TOKEN=", "WORKFLOWS_FLAKE_REF=")
 		if cfg.WorkflowsFlakeRef != "" {
 			postEnv = append(postEnv, "WORKFLOWS_FLAKE_REF="+cfg.WorkflowsFlakeRef)
 		}
 		if err := runner.Run(ctx, postEnv, "sh", "-c", cfg.PostCommand); err != nil {
-			return fmt.Errorf("failed to run post-command: %w", err)
+			return nil, fmt.Errorf("failed to run post-command: %w", err)
 		}
 
 		status, err := runner.Output(ctx, env, "git", "status", "--porcelain")
 		if err != nil {
-			return fmt.Errorf("failed to check git status: %w", err)
+			return nil, fmt.Errorf("failed to check git status: %w", err)
 		}
 		if status != "" {
 			title := cfg.PostCommitTitle
@@ -386,27 +502,27 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 				title = cfg.PostCommand
 			}
 			if err := checker.Check(ctx, title); err != nil {
-				return fmt.Errorf("pre-flight leak check failed for post-command commit message: %w", err)
+				return nil, fmt.Errorf("pre-flight leak check failed for post-command commit message: %w", err)
 			}
 			if err := runner.Run(ctx, env, "git", "add", "-A"); err != nil {
-				return fmt.Errorf("failed to stage post-command changes: %w", err)
+				return nil, fmt.Errorf("failed to stage post-command changes: %w", err)
 			}
 			stagedDiff, err := runner.Output(ctx, env, "git", "diff", "--cached")
 			if err != nil {
-				return fmt.Errorf("failed to get staged diff for post-command changes: %w", err)
+				return nil, fmt.Errorf("failed to get staged diff for post-command changes: %w", err)
 			}
 			if err := checker.Check(ctx, stagedDiff); err != nil {
-				return fmt.Errorf("pre-flight leak check failed for post-command staged diff: %w", err)
+				return nil, fmt.Errorf("pre-flight leak check failed for post-command staged diff: %w", err)
 			}
 			if cfg.FailOnGoSumChange {
 				changedNames, err := runner.Output(ctx, env, "git", "diff", "--cached", "--name-only")
 				if err != nil {
-					return fmt.Errorf("failed to list staged files for post-command changes: %w", err)
+					return nil, fmt.Errorf("failed to list staged files for post-command changes: %w", err)
 				}
 				goSumChanged = hasGoSumChange(changedNames)
 			}
 			if err := runner.Run(ctx, env, "git", "commit", "--no-gpg-sign", "-m", title); err != nil {
-				return fmt.Errorf("failed to commit post-command changes: %w", err)
+				return nil, fmt.Errorf("failed to commit post-command changes: %w", err)
 			}
 		}
 	}
@@ -415,11 +531,11 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 
 	countStr, err := runner.Output(ctx, env, "git", "rev-list", "--count", fmt.Sprintf("origin/%s..", defaultBranch))
 	if err != nil {
-		return fmt.Errorf("failed to count commits ahead of origin/%s: %w", defaultBranch, err)
+		return nil, fmt.Errorf("failed to count commits ahead of origin/%s: %w", defaultBranch, err)
 	}
 	count, err := strconv.Atoi(countStr)
 	if err != nil {
-		return fmt.Errorf("invalid commit count %q: %w", countStr, err)
+		return nil, fmt.Errorf("invalid commit count %q: %w", countStr, err)
 	}
 
 	var updates []flakeInputUpdate
@@ -429,25 +545,77 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 
 	body, err := buildPRBody(cfg.PRBody, updates, workflowmeta.Get(), os.Getenv("GITHUB_ACTIONS") == "true")
 	if err != nil {
-		return fmt.Errorf("failed to build PR body: %w", err)
+		return nil, fmt.Errorf("failed to build PR body: %w", err)
 	}
 
 	if count <= 0 {
 		fmt.Println("No commits added. Nothing to push or create.")
-		return nil
+		return &ExecutionPlan{HasChanges: false}, nil
 	}
 
 	outgoingDiff, err := runner.Output(ctx, env, "git", "diff", fmt.Sprintf("origin/%s..", defaultBranch))
 	if err != nil {
-		return fmt.Errorf("failed to get outgoing diff: %w", err)
+		return nil, fmt.Errorf("failed to get outgoing diff: %w", err)
 	}
 	outgoingLog, err := runner.Output(ctx, env, "git", "log", "--format=%B", fmt.Sprintf("origin/%s..", defaultBranch))
 	if err != nil {
-		return fmt.Errorf("failed to get outgoing commit messages: %w", err)
+		return nil, fmt.Errorf("failed to get outgoing commit messages: %w", err)
 	}
 
 	if err := leakcheck.CheckMultiple(ctx, checker, cfg.PRTitle, body, outgoingLog, outgoingDiff); err != nil {
-		return fmt.Errorf("pre-flight leak check failed for pull request payload: %w", err)
+		return nil, fmt.Errorf("pre-flight leak check failed for pull request payload: %w", err)
+	}
+
+	headCommit, err := runner.Output(ctx, env, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve HEAD commit: %w", err)
+	}
+	headCommit = strings.TrimSpace(headCommit)
+	if !isValidCommitSHA(headCommit) {
+		return nil, fmt.Errorf("invalid HEAD commit SHA %q", headCommit)
+	}
+
+	// Disable path quoting and rename collapsing so every added, modified, or deleted path
+	// under .github/workflows/ is listed verbatim.
+	changedFiles, err := runner.Output(ctx, env, "git", "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", fmt.Sprintf("origin/%s..", defaultBranch))
+	if err != nil {
+		return nil, fmt.Errorf("failed to list outgoing changed files: %w", err)
+	}
+
+	return &ExecutionPlan{
+		HasChanges:         true,
+		HasWorkflowChanges: hasWorkflowFileChanges(changedFiles),
+		DefaultBranch:      defaultBranch,
+		HeadCommit:         headCommit,
+		CommitCount:        count,
+		PRTitle:            cfg.PRTitle,
+		PRBody:             body,
+		GoSumChanged:       goSumChanged,
+	}, nil
+}
+
+func applyUpdate(ctx context.Context, cfg *Config, runner commandRunner, plan *ExecutionPlan, randomSuffix func() (string, error)) error {
+	if plan == nil || !plan.HasChanges || plan.CommitCount <= 0 {
+		fmt.Println("No planned changes to push or create.")
+		return nil
+	}
+	if strings.TrimSpace(plan.DefaultBranch) == "" {
+		return errors.New("planned defaultBranch must not be empty")
+	}
+	if !isValidCommitSHA(strings.TrimSpace(plan.HeadCommit)) {
+		return fmt.Errorf("invalid planned headCommit %q", plan.HeadCommit)
+	}
+	if strings.TrimSpace(plan.PRTitle) == "" || strings.TrimSpace(plan.PRBody) == "" {
+		return errors.New("planned prTitle and prBody must not be empty")
+	}
+
+	env := gitEnv(cfg)
+	currentHead, err := runner.Output(ctx, env, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("failed to verify HEAD commit before push: %w", err)
+	}
+	if strings.TrimSpace(currentHead) != plan.HeadCommit {
+		return fmt.Errorf("HEAD commit changed between plan (%s) and apply (%s)", plan.HeadCommit, strings.TrimSpace(currentHead))
 	}
 
 	targetBranch, hasOpenPR, err := resolvePRBranch(ctx, runner, env, cfg.BranchName, randomSuffix)
@@ -455,24 +623,24 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 		return err
 	}
 
-	fmt.Printf("Found %d commit(s).\n", count)
+	fmt.Printf("Found %d commit(s).\n", plan.CommitCount)
 	// Configure git credentials only after post-command and leak checks finish,
 	// so untrusted code in post-command cannot read tokens from .git/config.
 	if err := runner.Run(ctx, env, "gh", "auth", "setup-git"); err != nil {
 		return fmt.Errorf("failed to configure git authentication: %w", err)
 	}
 	fmt.Printf("Pushing to %s...\n", targetBranch)
-	if err := runner.Run(ctx, env, "git", "push", "origin", "HEAD:refs/heads/"+targetBranch, "--force"); err != nil {
+	if err := runner.Run(ctx, env, "git", "push", "origin", plan.HeadCommit+":refs/heads/"+targetBranch, "--force"); err != nil {
 		return fmt.Errorf("failed to push to %s: %w", targetBranch, err)
 	}
 
 	if !hasOpenPR {
 		createArgs := []string{
 			"pr", "create",
-			"--base", defaultBranch,
+			"--base", plan.DefaultBranch,
 			"--head", targetBranch,
-			"--title", cfg.PRTitle,
-			"--body", body,
+			"--title", plan.PRTitle,
+			"--body", plan.PRBody,
 		}
 		if err := runner.Run(ctx, env, "gh", createArgs...); err != nil {
 			return fmt.Errorf("failed to create PR: %w", err)
@@ -480,16 +648,24 @@ func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, c
 	} else {
 		editArgs := []string{
 			"pr", "edit", targetBranch,
-			"--body", body,
+			"--body", plan.PRBody,
 		}
 		if err := runner.Run(ctx, env, "gh", editArgs...); err != nil {
 			return fmt.Errorf("failed to update PR description: %w", err)
 		}
 	}
 
-	if goSumChanged {
+	if plan.GoSumChanged {
 		return errors.New("go.sum changed during post-command; review the pull request before merging")
 	}
 
 	return nil
+}
+
+func executeWithSuffix(ctx context.Context, cfg *Config, runner commandRunner, checker leakcheck.Checker, randomSuffix func() (string, error)) error {
+	plan, err := planUpdate(ctx, cfg, runner, checker)
+	if err != nil {
+		return err
+	}
+	return applyUpdate(ctx, cfg, runner, plan, randomSuffix)
 }
