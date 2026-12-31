@@ -24,6 +24,7 @@ jobs:
     uses: kachick/workflows/.github/workflows/reusable-betterleaks.yml@main
     with:
       config-path: '.betterleaks.toml' # optional
+      ignore-file: '.betterleaksignore' # optional
 ```
 
 ## Design Decisions & Trade-offs

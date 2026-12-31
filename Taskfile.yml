@@ -34,7 +34,6 @@ tasks:
       - zizmor --pedantic .
       - gh-actions-lock --verify
       - osv-scanner scan --no-call-analysis=go -r .
-      - betterleaks config check --config .betterleaks.toml
   scan-secrets:
     cmds:
-      - betterleaks git . --include=commit-messages --config .betterleaks.toml
+      - betterleaks git . --include=commit-messages --ignore-file .betterleaksignore

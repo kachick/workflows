@@ -10,6 +10,11 @@ on:
         required: false
         type: string
         default: ''
+      ignore-file:
+        description: 'Path to betterleaks ignore file relative to repository root'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -35,6 +40,7 @@ jobs:
       - name: Scan secrets
         env:
           BETTERLEAKS_CONFIG: ${{ inputs.config-path }}
+          BETTERLEAKS_IGNORE_FILE: ${{ inputs.ignore-file }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         # Redact matched secrets in public CI logs, though redaction does not replace revoking leaked keys

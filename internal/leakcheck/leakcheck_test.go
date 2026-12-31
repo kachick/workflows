@@ -113,10 +113,16 @@ func TestBetterleaksChecker(t *testing.T) {
 		if err := os.WriteFile(allowConfig, []byte(configBody), 0o600); err != nil {
 			t.Fatalf("write temp config: %v", err)
 		}
+		ignoreFile := filepath.Join(t.TempDir(), ".betterleaksignore")
+		// SHA-256 of rawSecret so BETTERLEAKS_IGNORE_FILE would suppress it if not stripped.
+		if err := os.WriteFile(ignoreFile, []byte("c436cee6879ff8dca3fdc44ebc06b98eedcd6a26e541e8c73f69ccc1c811778b\n"), 0o600); err != nil {
+			t.Fatalf("write temp ignore file: %v", err)
+		}
 		t.Setenv("BETTERLEAKS_VALIDATE", "true")
 		t.Setenv("BETTERLEAKS_ANALYZE", "true")
 		t.Setenv("BETTERLEAKS_CONFIG", allowConfig)
 		t.Setenv("BETTERLEAKS_CONFIG_TOML", configBody)
+		t.Setenv("BETTERLEAKS_IGNORE_FILE", ignoreFile)
 
 		err := checker.Check(ctx, dummyToken)
 		if err == nil {

@@ -1,0 +1,6 @@
+# Value-based SHA-256 fingerprints generated with `betterleaks fingerprint`.
+# Dummy GitHub PAT documented in upstream betterleaks README and used in internal/leakcheck tests:
+# https://github.com/betterleaks/betterleaks/blob/c613797a684337a014168063577bb6fa6e3b6296/README.md?plain=1#L178
+c436cee6879ff8dca3fdc44ebc06b98eedcd6a26e541e8c73f69ccc1c811778b
+# Full "GITHUB_TOKEN=<dummy>" literal captured by generic-api-key in commit b2bdd581
+c370e7a5c4e61891d6de6f354104ca92841161494e475724061611f9bb9b98ec
