@@ -7,11 +7,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796178795,
-        "narHash": "sha256-GldVOD8uVzSV5MKJrFgMXLN7gkMmy5V1OngghRcUkWg=",
+        "lastModified": 1798793553,
+        "narHash": "sha256-OWsHYCKNXe/EgWDacRrtv613zIKMDIswaoP9fYI+zRM=",
         "owner": "kachick",
         "repo": "ghadiag",
-        "rev": "3f5f0d95ef3df00e5b5d2e402ad9e58a116c216d",
+        "rev": "9d0df813f07d29fa49801e16e1f9b11c0330a6ab",
         "type": "github"
       },
       "original": {
@@ -22,11 +22,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1798613536,
-        "narHash": "sha256-wgwDaOoK6o5SgQVK8Iha6xCdSewllUOOmAVSelLAOT8=",
-        "rev": "c844c734907996d0ba3628f9b4815934b41e6248",
+        "lastModified": 1798699736,
+        "narHash": "sha256-xpA8ir3sVXqt7lfQzqykfLnkrgjO+feMYSHRzS0PsX0=",
+        "rev": "2996381a2e5e795cb45c4fa0d24255d4684a71f1",
         "type": "tarball",
-        "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1155442.c844c7349079/nixexprs.tar.zst"
+        "url": "https://releases.nixos.org/nixpkgs/nixpkgs-27.05pre1156100.2996381a2e5e/nixexprs.tar.zst"
       },
       "original": {
         "type": "tarball",
