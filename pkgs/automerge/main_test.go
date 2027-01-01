@@ -3565,6 +3565,97 @@ func TestApplyActionTOCTOU(t *testing.T) {
 				runner.addedLabels, runner.requestedChanges, runner.requestedReviewers)
 		}
 	})
+
+	t.Run("merge retries when mergeable is temporarily UNKNOWN after prior merge", func(t *testing.T) {
+		origInterval := mergeableRetryInterval
+		mergeableRetryInterval = time.Millisecond
+		t.Cleanup(func() { mergeableRetryInterval = origInterval })
+
+		unknownPR := PullRequest{
+			Number:            309,
+			State:             "OPEN",
+			Title:             "Update dprint plugins",
+			Body:              validRenovateBody,
+			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha309",
+			BaseRefName:       "main",
+			Mergeable:         "UNKNOWN",
+			StatusCheckRollup: validChecks,
+		}
+		mergeablePR := unknownPR
+		mergeablePR.Mergeable = "MERGEABLE"
+
+		runner := &mockRunner{
+			fetchPRResponses: map[int][]*PullRequest{
+				309: {&unknownPR, &mergeablePR},
+			},
+		}
+		action := PlannedAction{
+			Kind:        ActionKindMerge,
+			Number:      309,
+			Title:       "Update dprint plugins",
+			Author:      "app/renovate",
+			HeadRefOID:  "sha309",
+			BaseRefName: "main",
+			Source:      SourceMerge,
+		}
+		res := applyAction(context.Background(), cfg, runner, action, meta)
+		if res.Action != ActionMerged {
+			t.Fatalf("expected Merged after UNKNOWN retry, got %+v", res)
+		}
+		if len(runner.mergedPRs) != 1 || runner.mergedPRs[0] != 309 {
+			t.Errorf("expected PR 309 to be merged, got %v", runner.mergedPRs)
+		}
+		if runner.fetchPRCalls[309] != 2 {
+			t.Errorf("expected 2 fetchPR calls (initial + 1 retry), got %d", runner.fetchPRCalls[309])
+		}
+	})
+
+	t.Run("merge skips when headRefOid changes during mergeable retry", func(t *testing.T) {
+		origInterval := mergeableRetryInterval
+		mergeableRetryInterval = time.Millisecond
+		t.Cleanup(func() { mergeableRetryInterval = origInterval })
+
+		unknownPR := PullRequest{
+			Number:            310,
+			State:             "OPEN",
+			Title:             "Update dprint plugins",
+			Body:              validRenovateBody,
+			Author:            Author{Login: "app/renovate"},
+			HeadRefOID:        "sha310-old",
+			BaseRefName:       "main",
+			Mergeable:         "UNKNOWN",
+			StatusCheckRollup: validChecks,
+		}
+		changedPR := unknownPR
+		changedPR.Mergeable = "MERGEABLE"
+		changedPR.HeadRefOID = "sha310-new"
+
+		runner := &mockRunner{
+			fetchPRResponses: map[int][]*PullRequest{
+				310: {&unknownPR, &changedPR},
+			},
+		}
+		action := PlannedAction{
+			Kind:        ActionKindMerge,
+			Number:      310,
+			Title:       "Update dprint plugins",
+			Author:      "app/renovate",
+			HeadRefOID:  "sha310-old",
+			BaseRefName: "main",
+			Source:      SourceMerge,
+		}
+		res := applyAction(context.Background(), cfg, runner, action, meta)
+		if res.Action != ActionSkipped {
+			t.Fatalf("expected Skipped when head changed during retry, got %+v", res)
+		}
+		if len(runner.mergedPRs) != 0 {
+			t.Errorf("expected no merge when head changed during retry, got %v", runner.mergedPRs)
+		}
+		if runner.fetchPRCalls[310] != 2 {
+			t.Errorf("expected 2 fetchPR calls (initial + 1 retry), got %d", runner.fetchPRCalls[310])
+		}
+	})
 }
 
 func TestPlanHasMerges(t *testing.T) {

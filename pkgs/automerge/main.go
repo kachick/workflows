@@ -2593,6 +2593,25 @@ func applyAction(ctx context.Context, cfg *Config, runner CommandRunner, action 
 		// Re-run deterministic eligibility immediately before merging because
 		// --match-head-commit does not catch label additions, draft toggles, or withdrawn approvals.
 		res := checkEligibility(*latestPR, cfg.AllowedBots, cfg.Reviewer, meta)
+		// A prior merge in the same apply run updates the base branch and briefly resets
+		// other PRs' mergeable state to UNKNOWN while GitHub recalculates in the background.
+		if !res.Eligible && latestPR.Mergeable == "UNKNOWN" && shouldRetryMergeable(*latestPR, cfg.AllowedBots) {
+			retriedPR, retriedRes := retryMergeable(ctx, runner, *latestPR, cfg.AllowedBots, cfg.Reviewer, meta)
+			latestPR = &retriedPR
+			res = retriedRes
+			if latestPR.State != "OPEN" || latestPR.HeadRefOID != action.HeadRefOID || latestPR.BaseRefName != action.BaseRefName {
+				fmt.Printf("PR #%d (%s): state, head, or base branch changed during mergeable retry. Skipping for next poll.\n",
+					action.Number, action.Title)
+				return PRSummaryResult{
+					Number: action.Number,
+					Title:  action.Title,
+					Author: action.Author,
+					Action: ActionSkipped,
+					Source: action.Source,
+					Reason: "planned PR state, head, or base branch changed or could not be verified; retry on next poll",
+				}
+			}
+		}
 		if !res.Eligible {
 			fmt.Printf("PR #%d (%s): no longer eligible before merge (%s). Skipping for next poll.\n",
 				action.Number, action.Title, res.Reason)
